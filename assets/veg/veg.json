@@ -1,0 +1,112 @@
+{
+ "pine_tree_01": [
+  {
+   "file": "pine_tree_01_v0",
+   "w": 14.599,
+   "h": 29.198,
+   "height": 20.381
+  },
+  {
+   "file": "pine_tree_01_v1",
+   "w": 9.035,
+   "h": 18.07,
+   "height": 17.544
+  }
+ ],
+ "fir_tree_01": [
+  {
+   "file": "fir_tree_01_v0",
+   "w": 9.746,
+   "h": 19.493,
+   "height": 18.925
+  },
+  {
+   "file": "fir_tree_01_v1",
+   "w": 7.238,
+   "h": 14.477,
+   "height": 14.055
+  },
+  {
+   "file": "fir_tree_01_v2",
+   "w": 7.478,
+   "h": 14.956,
+   "height": 14.521
+  }
+ ],
+ "island_tree_01": [
+  {
+   "file": "island_tree_01_v0",
+   "w": 5.178,
+   "h": 5.178,
+   "height": 5.027
+  }
+ ],
+ "jacaranda_tree": [
+  {
+   "file": "jacaranda_tree_v0",
+   "w": 25.15,
+   "h": 25.15,
+   "height": 19.469
+  }
+ ],
+ "tree_small_02": [
+  {
+   "file": "tree_small_02_v0",
+   "w": 4.693,
+   "h": 4.693,
+   "height": 4.557
+  }
+ ],
+ "wild_rooibos_bush": [
+  {
+   "file": "wild_rooibos_bush_v0",
+   "w": 0.631,
+   "h": 0.315,
+   "height": 0.306
+  },
+  {
+   "file": "wild_rooibos_bush_v1",
+   "w": 0.865,
+   "h": 0.433,
+   "height": 0.42
+  },
+  {
+   "file": "wild_rooibos_bush_v2",
+   "w": 0.924,
+   "h": 0.462,
+   "height": 0.448
+  },
+  {
+   "file": "wild_rooibos_bush_v3",
+   "w": 1.217,
+   "h": 0.608,
+   "height": 0.541
+  }
+ ],
+ "grass_medium_01": [
+  {
+   "file": "grass_medium_01_v0",
+   "w": 0.604,
+   "h": 0.151,
+   "height": 0.147
+  },
+  {
+   "file": "grass_medium_01_v1",
+   "w": 0.697,
+   "h": 0.174,
+   "height": 0.169
+  },
+  {
+   "file": "grass_medium_01_v2",
+   "w": 0.586,
+   "h": 0.147,
+   "height": 0.142
+  },
+  {
+   "file": "grass_medium_01_v3",
+   "w": 0.897,
+   "h": 0.224,
+   "height": 0.218
+  }
+ ]
+}
