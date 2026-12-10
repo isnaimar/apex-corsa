@@ -95,7 +95,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
 /* ---- HUD ---- */
 #hud{pointer-events:none;z-index:5}
 #hud .tl{position:absolute;left:calc(12px + var(--safe-l));top:calc(10px + var(--safe-t));display:flex;gap:8px;align-items:flex-start}
-.box{background:rgba(8,10,14,.62);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:6px 11px;backdrop-filter:blur(6px)}
+.box{background:rgba(8,10,14,.76);border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:6px 11px}
 .box .k{font-size:10px;color:var(--dim);letter-spacing:.16em;font-weight:700}
 .box .v{font-size:22px;font-weight:900;font-variant-numeric:tabular-nums;line-height:1.1}
 .box .v small{font-size:13px;color:var(--dim)}
@@ -123,7 +123,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
 #fps{position:absolute;left:calc(12px + var(--safe-l));bottom:calc(6px + var(--safe-b));font-size:10px;color:#7f8893}
 /* ---- touch ---- */
 #touch{z-index:6;pointer-events:none}
-#touch .tb{position:absolute;pointer-events:auto;border-radius:16px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;color:rgba(255,255,255,.75);letter-spacing:.1em;backdrop-filter:blur(2px)}
+#touch .tb{position:absolute;pointer-events:auto;border-radius:16px;background:rgba(14,17,23,.48);border:1px solid rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;color:rgba(255,255,255,.85);letter-spacing:.1em}
 #touch .tb.on{background:rgba(255,59,47,.38);border-color:rgba(255,120,110,.8)}
 #touch .tl{left:calc(14px + var(--safe-l));bottom:calc(16px + var(--safe-b));width:92px;height:92px;font-size:30px}
 #touch .trr{left:calc(116px + var(--safe-l));bottom:calc(16px + var(--safe-b));width:92px;height:92px;font-size:30px}
@@ -134,7 +134,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
 #touch.canjump .jmp{display:flex}
 #touch .jmp.active{background:rgba(43,143,216,.75);border-color:#9fd3ff;color:#fff}
 #touch.tilt .tl,#touch.tilt .trr{display:none}
-#touch .sld{position:absolute;display:none;pointer-events:auto;left:calc(14px + var(--safe-l));bottom:calc(16px + var(--safe-b));width:min(300px,38vw);height:84px;border-radius:42px;background:rgba(18,20,26,.62);border:1.5px solid rgba(255,255,255,.22);backdrop-filter:blur(3px);touch-action:none}
+#touch .sld{position:absolute;display:none;pointer-events:auto;left:calc(14px + var(--safe-l));bottom:calc(16px + var(--safe-b));width:min(300px,38vw);height:84px;border-radius:42px;background:rgba(18,20,26,.72);border:1.5px solid rgba(255,255,255,.22);touch-action:none}
 #touch .sld i{position:absolute;top:50%;left:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;background:#2b8fd8;border:3px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,.45)}
 #touch .sld b{position:absolute;left:12px;top:-30px;font-size:11px;letter-spacing:.12em;color:rgba(255,255,255,.7);background:rgba(18,20,26,.62);border:1px solid rgba(255,255,255,.18);border-radius:8px;padding:4px 9px}
 #touch.slider .sld{display:block}#touch.slider .tl,#touch.slider .trr{display:none}
