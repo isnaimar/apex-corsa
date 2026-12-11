@@ -14,29 +14,33 @@ export const FACADE_STYLE = {
 
 const cache = new Map();
 export const FACADE_OPTS = { simple: false }; // safe mode (phones that lost the GPU): flat colour, no custom shader
-export function facadeMaterial(style, night) {
-  const key = style + (night ? ':n' : ':d') + (FACADE_OPTS.simple ? ':s' : '');
+export function facadeMaterial(style, night, merged = false) {
+  const key = style + (night ? ':n' : ':d') + (merged ? ':m' : '') + (FACADE_OPTS.simple ? ':s' : '');
   if (cache.has(key)) return cache.get(key);
   if (FACADE_OPTS.simple) {
     const m = new THREE.MeshStandardMaterial({ color: style === 'glass' ? 0x6f7d8c : 0xb3aa9c, roughness: style === 'glass' ? 0.35 : 0.85, metalness: style === 'glass' ? 0.4 : 0 });
+    m.userData.keep = true;
     cache.set(key, m); return m;
   }
   const glass = style === 'glass';
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.0, envMapIntensity: 1.0 });
   m.name = 'FACADE_' + style;
+  m.userData.keep = true;
   m.customProgramCacheKey = () => key;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uNight = { value: night ? 1 : 0 };
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWP; varying vec3 vWN; varying float vSeed;')
+      .replace('#include <common>', `#include <common>\n${merged ? 'attribute float aSeed;\n' : ''}varying vec3 vWP; varying vec3 vWN; varying float vSeed;`)
       .replace('#include <project_vertex>', `#include <project_vertex>
         vec4 fwp = vec4(transformed, 1.0); vec3 fwn = objectNormal;
-        #ifdef USE_INSTANCING
+        ${merged
+          ? 'vSeed = aSeed;'
+          : `#ifdef USE_INSTANCING
           fwp = instanceMatrix * fwp; fwn = mat3(instanceMatrix) * fwn;
           vSeed = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
         #else
           vSeed = fract(sin(dot(modelMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
-        #endif
+        #endif`}
         fwp = modelMatrix * fwp; vWP = fwp.xyz; vWN = normalize(mat3(modelMatrix) * fwn);`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>

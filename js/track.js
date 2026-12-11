@@ -1,7 +1,7 @@
 // Track: spline sampling, spatial queries, racing line, and all world geometry.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { pbrMaterial, loadGLTF, loadTex, assetURL, fetchJSON } from './assets.js';
+import { pbrMaterial, loadGLTF, loadTex, assetURL, fetchJSON, maxAniso } from './assets.js';
 import { facadeMaterial } from './facade.js';
 
 const STEP = 2; // meters between samples
@@ -203,7 +203,7 @@ export async function buildWorld(track, scene, Q, lighting, onProgress = () => {
   const R = rng(1234);
   const statics = [];
   if (env === 'highway' || env === 'metro') {
-    track.cullables = []; track.cullRange = env === 'metro' ? [280, 420, 700][Q.level] : [600, 900, 1400][Q.level]; CULL = track.cullables;
+    track.cullables = []; track.cullRange = env === 'metro' ? [220, 320, 620][Q.level] : [350, 500, 1100][Q.level]; CULL = track.cullables;
     if (env === 'metro') { const { buildMetro, metroColliders } = await import('./metro.js'); track.colliders = metroColliders(); await buildMetro(track, group, Q, lighting, onProgress); }
     else { const { buildHighway } = await import('./highway.js'); await buildHighway(track, group, Q, lighting, onProgress); }
     group.traverse((o) => { o.matrixAutoUpdate = false; o.updateMatrix(); });
@@ -350,7 +350,7 @@ export async function buildWorld(track, scene, Q, lighting, onProgress = () => {
 
   // ---------- scenery ----------
   onProgress('Окружение');
-  track.cullables = []; track.cullRange = [260, 380, 650][Q.level]; CULL = track.cullables;
+  track.cullables = []; track.cullRange = [220, 320, 600][Q.level]; CULL = track.cullables;
   const veg = await fetchJSON('assets/veg/veg.json');
   const night = lighting.night;
   if (env === 'circuit') await sceneryCircuit(track, group, Q, R, veg, concreteMat);
@@ -655,30 +655,40 @@ async function sceneryCity(track, group, Q, R, veg, night) {
     placed.push({ x: p.x, z: p.z, r }); count++;
   }
   const litCache = new Map();
-  const matFor = (m, proto) => {
-    if (proto === towerA || proto === towerB) return facadeMaterial('glass', night);
-    if (neonPieces.includes(proto)) {
-      if (!litCache.has(m)) { const n = new THREE.MeshBasicMaterial({ map: m.emissiveMap || m.map, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: true }); n.color.setScalar(night ? 1.6 : 0.6); litCache.set(m, n); }
-      return litCache.get(m);
-    }
-    if (night && m.map && proto !== shops) {
+  const bgMatFor = (m) => {
+    if (night && m.map) {
       if (!litCache.has(m)) { const n = m.clone(); n.emissiveMap = m.map; n.emissive = new THREE.Color(0xffc98a); n.emissiveIntensity = 0.5; litCache.set(m, n); }
-      return litCache.get(m);
-    }
-    if (night && proto === shops) {
-      if (!litCache.has(m)) { const n = m.clone(); if (m.map) { n.emissiveMap = m.map; n.emissive = new THREE.Color(0xffd9b0); n.emissiveIntensity = 0.28; } litCache.set(m, n); }
       return litCache.get(m);
     }
     return m;
   };
-  const shopProxy = new THREE.MeshStandardMaterial({ color: 0x7a736b, roughness: 0.85, emissive: night ? 0x4a3420 : 0x000000 });
-  for (const [proto, arr] of lists) {
-    const isShop = proto === shops;
-    instanceProto(group, proto, arr, {
-      cast: Q.level >= 2 && !neonPieces.includes(proto), matFor: (m) => matFor(m, proto), cull: track.cullables,
-      cell: isShop ? 130 : 160, lod: isShop ? { range: [100, 140, 200][Q.level], material: shopProxy } : null,
+  // 1) Shops: pack all 31 unit-UV textures into ONE crisp atlas -> 1 draw call per cell (was 31!), tight LOD range
+  const shopArr = lists.get(shops);
+  if (shopArr && shopArr.length) {
+    const shopMesh = buildShopAtlas(shops, night, Q);
+    const shopProxy = new THREE.MeshStandardMaterial({ color: 0x6f675e, roughness: 0.85, emissive: night ? 0x4a3420 : 0x000000 });
+    instanceProto(group, shopMesh, shopArr, {
+      cast: Q.level >= 2, cull: track.cullables, cell: 75, owned: true,
+      lod: { range: [60, 85, 165][Q.level], material: shopProxy },
     });
   }
+  // 2) Towers: merge all towerA + towerB into 1 glass facade mesh per cell
+  const towerEntries = [];
+  for (const tp2 of [towerA, towerB]) { const a = lists.get(tp2); if (a && a.length) towerEntries.push({ proto: tp2, list: a }); }
+  if (towerEntries.length) {
+    const gMat = facadeMaterial('glass', night, true);
+    batchProtos(group, towerEntries, { cell: 200, cull: track.cullables, matFor: () => gMat, cast: Q.level >= 2, seed: true, needUv: false });
+  }
+  // 3) Background buildings: 19 pieces sharing only 2 materials -> batch into ~4-6 static meshes total
+  const bgEntries = [];
+  for (const bp of bgPieces) { const a = lists.get(bp); if (a && a.length) bgEntries.push({ proto: bp, list: a }); }
+  if (bgEntries.length) {
+    batchProtos(group, bgEntries, { cell: 220, cull: track.cullables, matFor: bgMatFor, cast: Q.level >= 2 });
+  }
+  // 4) Neon signs: pack all 18 sign textures into 1 atlas -> 1 draw call for the entire city!
+  const neonEntries = [];
+  for (const np of neonPieces) { const a = lists.get(np); if (a && a.length) neonEntries.push({ proto: np, list: a }); }
+  if (neonEntries.length) buildNeonBatch(group, neonEntries, night);
   // street lamps
   const lampGeo = (() => {
     const pole = new THREE.CylinderGeometry(0.09, 0.13, 8, 8); pole.translate(0, 4, 0);
@@ -720,9 +730,197 @@ async function sceneryCity(track, group, Q, R, veg, night) {
 }
 const SHOP_YAW = 0; // shop pack facade faces +Z after export
 
-// Instanced placement of a prop, chunked into 160 m cells so frustum culling still works.
+// Normalizes a BufferGeometry (handles quantized int16/int8 attributes, transforms by mat4, ensures Uint32 index)
+// so heterogeneous GLB submeshes can be merged safely into one draw call.
+export function normGeo(src, mat4 = null, { needUv = true, color = null, seed = null, uvRect = null } = {}) {
+  const g = new THREE.BufferGeometry();
+  const sp = src.attributes.position, n = sp.count;
+  const pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { pos[i * 3] = sp.getX(i); pos[i * 3 + 1] = sp.getY(i); pos[i * 3 + 2] = sp.getZ(i); }
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  if (src.attributes.normal) {
+    const sn = src.attributes.normal, nrm = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { nrm[i * 3] = sn.getX(i); nrm[i * 3 + 1] = sn.getY(i); nrm[i * 3 + 2] = sn.getZ(i); }
+    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  }
+  if (needUv) {
+    const uv = new Float32Array(n * 2);
+    const su = src.attributes.uv;
+    if (su) {
+      if (uvRect) {
+        const [u0, v0, us, vs] = uvRect;
+        for (let i = 0; i < n; i++) {
+          const u = Math.max(0, Math.min(1, su.getX(i))), v = Math.max(0, Math.min(1, su.getY(i)));
+          uv[i * 2] = u0 + u * us; uv[i * 2 + 1] = v0 + v * vs;
+        }
+      } else {
+        for (let i = 0; i < n; i++) { uv[i * 2] = su.getX(i); uv[i * 2 + 1] = su.getY(i); }
+      }
+    }
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  }
+  if (color) {
+    const ca = new Float32Array(n * 3), r = color.r, gr = color.g, b = color.b;
+    for (let i = 0; i < n; i++) { ca[i * 3] = r; ca[i * 3 + 1] = gr; ca[i * 3 + 2] = b; }
+    g.setAttribute('color', new THREE.BufferAttribute(ca, 3));
+  }
+  if (seed !== null) {
+    const sa = new Float32Array(n); sa.fill(seed);
+    g.setAttribute('aSeed', new THREE.BufferAttribute(sa, 1));
+  }
+  if (src.index) {
+    const si = src.index, idx = new Uint32Array(si.count);
+    for (let i = 0; i < si.count; i++) idx[i] = si.getX(i);
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+  } else {
+    const idx = new Uint32Array(n);
+    for (let i = 0; i < n; i++) idx[i] = i;
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+  }
+  if (mat4) {
+    g.applyMatrix4(mat4);
+    if (mat4.determinant() < 0) {
+      const a = g.index.array;
+      for (let i = 0; i < a.length; i += 3) { const t = a[i]; a[i] = a[i + 2]; a[i + 2] = t; }
+    }
+  }
+  if (!g.attributes.normal) g.computeVertexNormals();
+  return g;
+}
+
+// Packs all textured submeshes of a unit-UV prop (shops.glb) into one CanvasTexture atlas -> 1 draw call per cell.
+function buildShopAtlas(proto, night, Q) {
+  proto.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(proto.matrixWorld).invert();
+  const parts = [];
+  proto.traverse((m) => m.isMesh && parts.push({ m, rel: new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld) }));
+  const n = parts.length;
+  const cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols);
+  const size = Q.level >= 2 ? 2048 : 1024;
+  const cw = Math.floor(size / cols), ch = Math.floor(size / rows), pad = 2;
+  const cv = document.createElement('canvas'); cv.width = cols * cw; cv.height = rows * ch;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#555'; ctx.fillRect(0, 0, cv.width, cv.height);
+  const geos = [];
+  parts.forEach(({ m, rel }, idx) => {
+    const col = idx % cols, row = Math.floor(idx / cols);
+    const x0 = col * cw, y0 = row * ch;
+    const img = m.material?.map?.image;
+    if (img && img.width) {
+      ctx.drawImage(img, x0, y0, cw, ch);
+      ctx.drawImage(img, x0 + pad, y0 + pad, cw - pad * 2, ch - pad * 2);
+    } else {
+      const c = m.material?.color;
+      ctx.fillStyle = c ? '#' + c.getHexString() : '#888';
+      ctx.fillRect(x0, y0, cw, ch);
+    }
+    const u0 = (x0 + pad) / cv.width, v0 = (y0 + pad) / cv.height;
+    const us = (cw - pad * 2) / cv.width, vs = (ch - pad * 2) / cv.height;
+    const tint = m.material?.color || new THREE.Color(1, 1, 1);
+    geos.push(normGeo(m.geometry, rel, { needUv: true, color: tint, uvRect: [u0, v0, us, vs] }));
+  });
+  const tex = new THREE.CanvasTexture(cv);
+  tex.flipY = false; tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = maxAniso;
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex, vertexColors: true, roughness: 0.85, metalness: 0.05,
+    emissive: night ? new THREE.Color(0xffd9b0) : new THREE.Color(0x000000),
+    emissiveMap: night ? tex : null, emissiveIntensity: night ? 0.3 : 0,
+  });
+  const merged = mergeGeometries(geos, false);
+  geos.forEach((g) => g.dispose());
+  return new THREE.Mesh(merged, mat);
+}
+
+// Packs all neon sign pieces into one atlas and merges every placed sign into ONE draw call.
+function buildNeonBatch(group, entries, night) {
+  const n = entries.length;
+  const cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols);
+  const cw = 128, ch = 128, pad = 2;
+  const cv = document.createElement('canvas'); cv.width = cols * cw; cv.height = rows * ch;
+  const ctx = cv.getContext('2d');
+  const geos = [];
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), ps = new THREE.Vector3(), sc = new THREE.Vector3(), wm = new THREE.Matrix4();
+  entries.forEach(({ proto, list }, idx) => {
+    proto.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(proto.matrixWorld).invert();
+    const parts = []; proto.traverse((m) => m.isMesh && parts.push({ m, rel: new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld) }));
+    if (!parts.length) return;
+    const col = idx % cols, row = Math.floor(idx / cols);
+    const x0 = col * cw, y0 = row * ch;
+    const srcM = parts[0].m.material;
+    const img = (srcM.emissiveMap || srcM.map)?.image;
+    if (img && img.width) ctx.drawImage(img, x0 + pad, y0 + pad, cw - pad * 2, ch - pad * 2);
+    const uvRect = [(x0 + pad) / cv.width, (y0 + pad) / cv.height, (cw - pad * 2) / cv.width, (ch - pad * 2) / cv.height];
+    for (const t of list) {
+      q.setFromAxisAngle(up, t.ry || 0); m4.compose(ps.set(t.x, t.y || 0, t.z), q, sc.setScalar(t.s || 1));
+      for (const { m, rel } of parts) { wm.multiplyMatrices(m4, rel); geos.push(normGeo(m.geometry, wm, { needUv: true, uvRect })); }
+    }
+  });
+  if (!geos.length) return;
+  const tex = new THREE.CanvasTexture(cv); tex.flipY = false; tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: true });
+  mat.color.setScalar(night ? 1.6 : 0.6);
+  const merged = mergeGeometries(geos, false); geos.forEach((g) => g.dispose());
+  const mesh = new THREE.Mesh(merged, mat);
+  mesh.frustumCulled = false;
+  group.add(mesh);
+}
+
+// Batches multiple static prototypes sharing materials into ONE static Mesh per (cell, material).
+// Supports per-instance facade shader seeds (aSeed) and untextured vertex-color baking.
+const sharedVcolMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.12 });
+sharedVcolMat.userData.keep = true;
+
+export function batchProtos(group, entries, { cell = 220, cull = null, matFor = (m) => m, cast = false, seed = false, needUv = true, vertexColor = false, cullR = undefined } = {}) {
+  const buckets = new Map(); // cellKey -> Map<mat, BufferGeometry[]>
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), ps = new THREE.Vector3(), sc = new THREE.Vector3(), wm = new THREE.Matrix4();
+  for (const entry of entries) {
+    const { proto, list } = entry;
+    if (!list || !list.length) continue;
+    proto.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(proto.matrixWorld).invert();
+    const parts = []; proto.traverse((m) => m.isMesh && parts.push({ m, rel: new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld) }));
+    if (!parts.length) continue;
+    for (const t of list) {
+      const ck = Math.floor(t.x / cell) + ',' + Math.floor(t.z / cell);
+      let byMat = buckets.get(ck); if (!byMat) { byMat = new Map(); buckets.set(ck, byMat); }
+      q.setFromAxisAngle(up, t.ry || 0); m4.compose(ps.set(t.x, t.y || 0, t.z), q, sc.setScalar(t.s || 1));
+      const sd = seed ? ((Math.sin(t.x * 12.9898 + t.z * 78.233) * 43758.5453) % 1 + 1) % 1 : null;
+      for (const { m, rel } of parts) {
+        let outMat = matFor(m.material, entry);
+        let col = null, uv = needUv;
+        if (vertexColor && !outMat.map && !outMat.emissiveMap) {
+          col = outMat.color || new THREE.Color(1, 1, 1);
+          outMat = sharedVcolMat; uv = false;
+        }
+        wm.multiplyMatrices(m4, rel);
+        let arr = byMat.get(outMat); if (!arr) { arr = []; byMat.set(outMat, arr); }
+        arr.push(normGeo(m.geometry, wm, { needUv: uv, color: col, seed: sd }));
+      }
+    }
+  }
+  for (const byMat of buckets.values()) {
+    for (const [mat, geos] of byMat) {
+      if (!geos.length) continue;
+      const merged = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
+      if (geos.length > 1) geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.castShadow = cast; mesh.receiveShadow = true;
+      merged.computeBoundingSphere();
+      mesh.boundingSphere = merged.boundingSphere;
+      mesh.frustumCulled = true;
+      if (cullR !== undefined) mesh.userData.cullR = cullR;
+      if (cull) cull.push(mesh);
+      group.add(mesh);
+    }
+  }
+}
+
+// Instanced placement of a prop, chunked into cells so frustum culling still works.
+// Merges submeshes that share the same material so multi-part GLBs cost 1 draw call per material instead of per mesh.
 // lod: { range, material } -> beyond `range` metres the cell is drawn as one box per instance (proxy)
-export function instanceProto(group, proto, list, { cast = false, matFor = (m) => m, cell = 160, cull = null, lod = null } = {}) {
+export function instanceProto(group, proto, list, { cast = false, matFor = (m) => m, cell = 160, cull = null, lod = null, owned = false } = {}) {
   proto.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(proto.matrixWorld).invert();
   const meshes = []; proto.traverse((m) => m.isMesh && meshes.push({ m, rel: new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld) }));
@@ -733,13 +931,33 @@ export function instanceProto(group, proto, list, { cast = false, matFor = (m) =
     const sz = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
     proxyGeo = new THREE.BoxGeometry(sz.x, sz.y, sz.z); proxyGeo.translate(c.x, c.y, c.z);
   }
+  // group submeshes by final material and merge multi-mesh groups into one geometry
+  const byMat = new Map();
+  for (const { m, rel } of meshes) {
+    const mat = matFor(m.material);
+    let arr = byMat.get(mat); if (!arr) { arr = []; byMat.set(mat, arr); }
+    arr.push({ m, rel });
+  }
+  const baked = [];
+  for (const [mat, parts] of byMat) {
+    if (parts.length === 1) {
+      baked.push({ geo: parts[0].m.geometry, mat, rel: parts[0].rel, shared: !owned });
+    } else {
+      const needUv = !!(mat.map || mat.emissiveMap || mat.normalMap || mat.alphaMap);
+      const gs = parts.map(({ m, rel }) => normGeo(m.geometry, rel, { needUv }));
+      const merged = mergeGeometries(gs, false);
+      gs.forEach((g) => g.dispose());
+      if (merged) baked.push({ geo: merged, mat, rel: null, shared: false });
+    }
+  }
   const cells = new Map();
   for (const t of list) { const k = Math.floor(t.x / cell) + ',' + Math.floor(t.z / cell); if (!cells.has(k)) cells.set(k, []); cells.get(k).push(t); }
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), ps = new THREE.Vector3(), sc = new THREE.Vector3();
-  const add = (geo, mat, arr, rel, cx, cz, tag) => {
+  const add = (geo, mat, arr, rel, cx, cz, tag, shared) => {
     const im = new THREE.InstancedMesh(geo, mat, arr.length);
-    arr.forEach((t, k) => { q.setFromAxisAngle(up, t.ry); m4.compose(ps.set(t.x, t.y, t.z), q, sc.setScalar(t.s)); if (rel) m4.multiply(rel); im.setMatrixAt(k, m4); });
-    im.castShadow = cast; im.receiveShadow = true; im.userData.shared = true;
+    arr.forEach((t, k) => { q.setFromAxisAngle(up, t.ry || 0); m4.compose(ps.set(t.x, t.y || 0, t.z), q, sc.setScalar(t.s || 1)); if (rel) m4.multiply(rel); im.setMatrixAt(k, m4); });
+    im.castShadow = cast; im.receiveShadow = true;
+    if (shared) im.userData.shared = true;
     im.computeBoundingSphere();
     if (lod) { im.userData.lodC = [cx, cz]; im.userData[tag] = lod.range; }
     if (cull) cull.push(im);
@@ -747,8 +965,8 @@ export function instanceProto(group, proto, list, { cast = false, matFor = (m) =
   };
   for (const arr of cells.values()) {
     let cx = 0, cz = 0; for (const t of arr) { cx += t.x; cz += t.z; } cx /= arr.length; cz /= arr.length;
-    for (const { m, rel } of meshes) add(m.geometry, matFor(m.material), arr, rel, cx, cz, 'lodNear');
-    if (lod) add(proxyGeo, lod.material, arr, null, cx, cz, 'lodFar');
+    for (const b of baked) add(b.geo, b.mat, arr, b.rel, cx, cz, 'lodNear', b.shared);
+    if (lod) add(proxyGeo, lod.material, arr, null, cx, cz, 'lodFar', false);
   }
 }
 

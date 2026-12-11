@@ -1,27 +1,33 @@
 // Car entity: 3D model instance + physics + race progress.
 import * as THREE from 'three';
-import { loadGLTF, forgetGLTF } from './assets.js';
+import { loadGLTF, forgetGLTF, disposeTexture } from './assets.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Vehicle } from './vehicle.js';
 
 // Loaded car models, least recently used first. Phones keep only a few in memory: flicking through the garage
-// would otherwise pile up 49 models (textures + geometry) and run the GPU out of memory. An evicted model is freed
-// on the GPU; a car still on screen that uses it simply re-uploads it on the next frame.
+// would otherwise pile up 49 models (textures + geometry) and run the GPU out of memory. Active car ids are pinned
+// so they are never evicted while on screen.
 const templates = new Map();
-const KEEP = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || matchMedia('(pointer:coarse)').matches ? 9 : 20;
+const pinned = new Set();
+const KEEP = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || matchMedia('(pointer:coarse)').matches ? 4 : 16;
+export function pinCarTemplates(ids) { pinned.clear(); for (const id of ids) if (id) pinned.add(id); trimTemplates(); }
 function disposeTemplate(t) {
-  const tex = new Set();
+  const tex = new Set(), geos = new Set(), mats = new Set();
   const free = (g, m) => {
-    if (g) g.dispose();
-    for (const mt of [].concat(m || [])) { for (const k in mt) if (mt[k] && mt[k].isTexture) tex.add(mt[k]); mt.dispose(); }
+    if (g) geos.add(g);
+    for (const mt of [].concat(m || [])) { if (!mt) continue; mats.add(mt); for (const k in mt) if (mt[k] && mt[k].isTexture) tex.add(mt[k]); }
   };
   t.root.traverse((o) => { if (o.isMesh) free(o.geometry, o.material); });
-  if (t.lod) { if (t.lod.paint) t.lod.paint.dispose(); if (t.lod.rest) t.lod.rest.dispose(); for (const k in t.lod.wheels) t.lod.wheels[k]?.dispose(); }
-  tex.forEach((x) => x.dispose());
+  if (t.lod) { if (t.lod.paint) geos.add(t.lod.paint); if (t.lod.rest) geos.add(t.lod.rest); for (const k in t.lod.wheels) if (t.lod.wheels[k]) geos.add(t.lod.wheels[k]); }
+  geos.forEach((g) => g.dispose());
+  tex.forEach(disposeTexture);
+  mats.forEach((m) => m.dispose());
 }
 function trimTemplates() {
-  while (templates.size > KEEP) {
-    const [id, p] = templates.entries().next().value; templates.delete(id); forgetGLTF(`assets/cars/${id}.glb`);
+  for (const [id, p] of [...templates.entries()]) {
+    if (templates.size <= KEEP) break;
+    if (pinned.has(id)) continue;
+    templates.delete(id); forgetGLTF(`assets/cars/${id}.glb`);
     p.then(disposeTemplate).catch(() => {});
   }
 }
@@ -31,6 +37,8 @@ export async function loadCarTemplate(spec) {
     const g = await loadGLTF(`assets/cars/${spec.id}.glb`);
     const scene = g.scene;
     let root = scene.getObjectByName('car') || scene;
+    // light stand-in baked by tools/rebuild.html: casts the shadow and draws bots far away (see Car)
+    const lodSrc = takeBakedLOD(root);
     const box = new THREE.Box3().setFromObject(root), size = box.getSize(new THREE.Vector3());
     const wheels = {};
     for (const k of ['FL', 'FR', 'RL', 'RR']) { const w = root.getObjectByName('wheel_' + k); if (w) wheels[k] = w; }
@@ -40,10 +48,13 @@ export async function loadCarTemplate(spec) {
       if (!m.isMesh) return;
       m.castShadow = true; m.receiveShadow = false;
       const mt = m.material;
+      // transmissive materials make three.js render the whole scene a second time each frame (transmission pass)
+      if (mt.transmission > 0) { mt.transmission = 0; mt.transparent = true; mt.opacity = Math.min(mt.opacity, 0.45); mt.depthWrite = false; }
       if (mt.name.startsWith('GLASS')) { mt.transparent = true; mt.depthWrite = false; mt.envMapIntensity = 1.5; }
       if (mt.name === 'PAINT') { mt.envMapIntensity = 1.2; }
     });
-    return { root, dims, lod: buildLOD(root) };
+    // LOD is built lazily only when non-player cars need it (saves ~50% geometry RAM in garage/solo/city/traffic)
+    return { root, dims, lod: lodSrc };
   })();
   templates.set(spec.id, p); trimTemplates();
   p.catch(() => templates.delete(spec.id)); // a failed download can be retried
@@ -52,7 +63,25 @@ export async function loadCarTemplate(spec) {
 
 // ---- distance LOD: whole car collapsed to paint + one vertex-coloured mesh (+1 per wheel)
 const lodMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 });
-const avgColor = new Map();
+const lodMatDS = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25, side: THREE.DoubleSide });
+// shadow caster that draws nothing on screen (three.js decides shadow casting by the main camera's layers,
+// so the stand-in must stay on the default layer)
+const shadowOnly = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide });
+// Models from tools/rebuild.html carry a 'lod' group (lod_paint, lod_rest) and a 'lod_wheel' mesh per wheel:
+// a 5 cm vertex-clustered copy (~2-10% of the triangles). Taken out of the template here.
+function takeBakedLOD(root) {
+  const g = root.getObjectByName('lod'); if (!g) return null;
+  const geo = (m) => { if (!m) return null; m.updateMatrix(); const x = m.geometry; if (!m.matrix.equals(new THREE.Matrix4())) x.applyMatrix4(m.matrix); return x; };
+  const out = { paint: geo(g.getObjectByName('lod_paint')), rest: geo(g.getObjectByName('lod_rest')), wheels: {}, baked: true };
+  g.parent.remove(g);
+  for (const k of ['FL', 'FR', 'RL', 'RR']) {
+    // GLTFLoader makes names unique: lod_wheel, lod_wheel_1, ...
+    const w = root.getObjectByName('wheel_' + k); let m = null; if (w) w.traverse((o) => { if (!m && o.isMesh && o.name.startsWith('lod_wheel')) m = o; });
+    if (m) { out.wheels['wheel_' + k] = geo(m); m.parent.remove(m); }
+  }
+  return out;
+}
+const avgColor = new WeakMap();
 function matColor(mt) {
   const c = mt.color ? mt.color.clone() : new THREE.Color(1, 1, 1);
   if (mt.name.startsWith('GLASS')) return new THREE.Color(0x0c0f13);
@@ -137,32 +166,53 @@ export class Car {
         else { pm = m.material.clone(); pm.color.set(this.color); }
         m.material = pm; this.paintMats.push(pm);
       }
-      m.castShadow = !lowQ || this.isPlayer;
+      m.castShadow = (!lowQ || this.isPlayer) && !(tpl.lod && tpl.lod.baked); // baked models: the stand-in casts it
       if (this.ghost) { m.material = m.material.clone(); m.material.transparent = true; m.material.opacity = 0.35; m.material.depthWrite = false; m.castShadow = false; }
     });
-    // distance LOD meshes (hidden until far away)
+    // distance LOD meshes (built lazily only for non-player cars, hidden until far away)
     this.detail = []; this.lodMeshes = []; this.lodOn = false;
-    if (tpl.lod && !this.ghost) {
+    this._ownedGeos = []; this._ownedMats = [...this.paintMats];
+    if (!this.isPlayer && !this.ghost) {
+      if (!tpl.lod) tpl.lod = buildLOD(tpl.root);
       this.body.traverse((m) => { if (m.isMesh) this.detail.push(m); });
       const add = (parent, geo, mat) => { if (!geo) return; const m = new THREE.Mesh(geo, mat); m.visible = false; parent.add(m); this.lodMeshes.push(m); };
-      add(this.body, tpl.lod.rest, lodMat);
-      add(this.body, tpl.lod.paint, this.paintMats[0] || lodMat);
+      const baked = !!tpl.lod.baked;
+      let lodPaint = this.paintMats[0] || lodMat;
+      if (baked && this.paintMats[0]) { // clustered stand-in: thin panels may face either way, so no back-face culling
+        lodPaint = new THREE.MeshStandardMaterial({ name: 'PAINT', color: this.color, metalness: 0.5, roughness: 0.3, envMapIntensity: 1.3, side: THREE.DoubleSide });
+        this.paintMats.push(lodPaint); this._ownedMats.push(lodPaint);
+      }
+      add(this.body, tpl.lod.rest, baked ? lodMatDS : lodMat);
+      add(this.body, tpl.lod.paint, lodPaint);
       for (const k in this.wheels) {
-        add(this.wheels[k], tpl.lod.wheels['wheel_' + k], lodMat);
+        add(this.wheels[k], tpl.lod.wheels['wheel_' + k], baked ? lodMatDS : lodMat);
       }
     }
+    // shadow: cast by the light stand-in (a few % of the triangles) instead of the full model
+    if (tpl.lod && tpl.lod.baked && !this.ghost && (!lowQ || this.isPlayer)) {
+      const sh = (parent, geo) => { if (!geo) return; const m = new THREE.Mesh(geo, shadowOnly); m.castShadow = true; m.renderOrder = -1; parent.add(m); };
+      sh(this.body, tpl.lod.rest); sh(this.body, tpl.lod.paint);
+      for (const k in this.wheels) sh(this.wheels[k], tpl.lod.wheels['wheel_' + k]);
+    }
+    if (this.ghost) this.body.traverse((m) => { if (m.isMesh) this._ownedMats.push(m.material); });
     // contact shadow blob (cheap, always on)
-    const sh = new THREE.Mesh(new THREE.PlaneGeometry(this.dims.width * 1.25, this.dims.length * 1.12), new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: this.ghost ? 0.2 : 0.85 }));
+    const shGeo = new THREE.PlaneGeometry(this.dims.width * 1.25, this.dims.length * 1.12);
+    const shMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: this.ghost ? 0.2 : 0.85 });
+    this._ownedGeos.push(shGeo); this._ownedMats.push(shMat);
+    const sh = new THREE.Mesh(shGeo, shMat);
     sh.rotation.x = -Math.PI / 2; sh.position.y = 0.03; sh.renderOrder = 1; this.root.add(sh);
     // lights (glow sprites)
     const L = this.dims.length, Wd = this.dims.width;
     this.brakeGlow = []; this.headGlow = [];
     for (const s of [-1, 1]) {
-      const b = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xff1a1a, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+      const bm = new THREE.SpriteMaterial({ map: glowTex, color: 0xff1a1a, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
+      const b = new THREE.Sprite(bm);
       b.position.set(s * Wd * 0.36, 0.78, -L / 2 + 0.02); b.scale.setScalar(0.55); this.body.add(b); this.brakeGlow.push(b);
-      const h = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xfff4dd, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+      const hm = new THREE.SpriteMaterial({ map: glowTex, color: 0xfff4dd, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
+      const h = new THREE.Sprite(hm);
       h.position.set(s * Wd * 0.35, 0.66, L / 2 - 0.05); h.scale.setScalar(0.9); this.body.add(h); this.headGlow.push(h);
       b.visible = h.visible = false;
+      this._ownedMats.push(bm, hm);
     }
     this.veh = new Vehicle(spec, this.dims, { ai: !!opts.ai, assist: opts.assist ?? 0.6, auto: opts.auto !== false, grip: !!opts.grip });
     // race state
@@ -176,6 +226,13 @@ export class Car {
     this.lodOn = on;
     for (const d of this.detail) d.visible = !on;
     for (const m of this.lodMeshes) m.visible = on;
+  }
+
+  dispose() {
+    this.root.parent?.remove(this.root);
+    for (const g of this._ownedGeos) g.dispose();
+    for (const m of this._ownedMats) m.dispose();
+    this._ownedGeos.length = 0; this._ownedMats.length = 0;
   }
 
   setColor(hex) { this.color = hex; this.paintMats.forEach((m) => m.color.set(hex)); }

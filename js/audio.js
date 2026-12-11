@@ -5,13 +5,17 @@ export class AudioSys {
   constructor() {
     this.ctx = null; this.buffers = new Map(); this.muted = false; this.musicOn = true;
     this.engines = new Map();
+    this.musicEl = null; this.musicName = null; this.musicUrl = null;
   }
   async init() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+      if (this.musicEl && this.musicName && this.musicOn && this.musicEl.paused) this.musicEl.play().catch(() => {});
+      return;
+    }
     this.ctx = new (window.AudioContext || window.webkitAudioContext)();
     this.master = this.ctx.createGain(); this.master.gain.value = this.muted ? 0 : 0.9; this.master.connect(this.ctx.destination);
     this.sfx = this.ctx.createGain(); this.sfx.gain.value = 1; this.sfx.connect(this.master);
-    this.musicGain = this.ctx.createGain(); this.musicGain.gain.value = 0.32; this.musicGain.connect(this.master);
     this.skidSrc = null;
   }
   async buf(name) {
@@ -24,16 +28,32 @@ export class AudioSys {
     })();
     this.buffers.set(name, p); return p;
   }
-  setMuted(m) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : 0.9; }
+  setMuted(m) {
+    this.muted = m;
+    if (this.master) this.master.gain.value = m ? 0 : 0.9;
+    if (this.musicEl) this.musicEl.volume = m ? 0 : 0.29;
+  }
 
+  // Stream music via HTMLAudioElement instead of decodeAudioData: saves ~120 MB of uncompressed PCM RAM on iPhone.
   async music(name) {
-    if (!this.ctx) return;
-    if (this.musicName === name) return;
+    if (this.musicName === name && (!name || (this.musicEl && !this.musicEl.paused))) return;
     this.musicName = name;
-    if (this.musicSrc) { try { this.musicSrc.stop(); } catch {} this.musicSrc = null; }
-    if (!name || !this.musicOn) return;
-    const b = await this.buf(name); if (this.musicName !== name) return;
-    const s = this.ctx.createBufferSource(); s.buffer = b; s.loop = true; s.connect(this.musicGain); s.start(); this.musicSrc = s;
+    if (!name || !this.musicOn) {
+      if (this.musicEl) { try { this.musicEl.pause(); } catch {} }
+      return;
+    }
+    const ext = globalThis.__APEX_MUSIC || 'mp3';
+    const url = await assetURLAsync(`assets/audio/${name}.${ext}`);
+    if (this.musicName !== name || !this.musicOn) return;
+    if (!this.musicEl) {
+      this.musicEl = new Audio();
+      this.musicEl.loop = true;
+      this.musicEl.preload = 'auto';
+      this.musicEl.playsInline = true;
+    }
+    if (this.musicUrl !== url) { this.musicEl.src = url; this.musicUrl = url; }
+    this.musicEl.volume = this.muted ? 0 : 0.29;
+    this.musicEl.play().catch(() => {});
   }
   setMusicOn(on) { this.musicOn = on; const n = this.musicName; this.musicName = null; this.music(on ? n : null); }
 

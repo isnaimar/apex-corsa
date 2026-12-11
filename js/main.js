@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { CARS, PAINTS } from './cardefs.js';
 import { TRACKS, LIGHTING, rounded } from './trackdefs.js';
 import { Track, buildWorld, rng } from './track.js';
-import { Car, loadCarTemplate } from './car.js';
+import { Car, loadCarTemplate, pinCarTemplates } from './car.js';
 import { AIDriver } from './ai.js';
 import { collideCars } from './vehicle.js';
 import { CamRig } from './camera.js';
@@ -12,7 +12,9 @@ import { AudioSys } from './audio.js';
 import { Skids, Smoke } from './fx.js';
 import { Net } from './net.js';
 import { Traffic, TrackPath, loadTrafficKinds } from './traffic.js';
-import { loadHDR, setAniso } from './assets.js';
+import { loadHDR, setAniso, clearWorldGLTFs, disposeTexture } from './assets.js';
+import { clearProtoCache } from './cityprops.js';
+import { clearLifeCache } from './life.js';
 import { FACADE_OPTS } from './facade.js';
 
 const $ = (s) => document.querySelector(s);
@@ -29,22 +31,25 @@ const S = {
 };
 const saveS = () => { for (const k in S) store.set(k, S[k]); };
 // safe mode: set once this device lost the WebGL context (phone GPU out of memory / driver reset).
-// Lowest quality, pixel ratio 1, plain building shader. Picking a quality in the settings clears it.
-const SAFE = !!store.get('safe', 0);
+// Auto-clears after 15s of stable racing; key bumped to safe2 so devices fixed by the optimizer recover automatically.
+const SAFE = !!store.get('safe2', 0);
 const qLevel = () => (SAFE ? 0 : S.quality === 'auto' ? (isMobile ? 1 : 2) : +S.quality);
 const fmt = (t) => { if (!t || t <= 0 || !isFinite(t)) return '--:--.---'; const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s < 10 ? '0' : ''}${s.toFixed(3)}`; };
 const specOf = (id) => CARS.find((c) => c.id === id) || CARS[0];
 
 // ---------------------------------------------------------------- renderer
 const canvas = $('#c');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isMobile, powerPreference: 'high-performance', stencil: false });
+// Apple/modern mobile GPUs handle on-chip MSAA cheaply; disabling it made edges look jagged at lower pixel ratios.
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !SAFE, powerPreference: 'high-performance', stencil: false });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 setAniso(Math.min(renderer.capabilities.getMaxAnisotropy(), isMobile ? 4 : 8));
 const maxPR = Math.min(devicePixelRatio || 1, isMobile ? 1.75 : 2);
-let pr = SAFE ? 1 : isMobile ? Math.min(1.3, maxPR) : maxPR;
+const minPR = SAFE ? 0.9 : 1.0;
+const basePR = SAFE ? 1.0 : isMobile ? Math.min(1.45, maxPR) : maxPR;
+let pr = basePR;
 if (SAFE) FACADE_OPTS.simple = true;
 // GPU trouble is shown on screen (a phone has no console): shader errors and context loss
 const gpuMsg = (t, sticky) => {
@@ -59,14 +64,14 @@ let gpuLost = false;
 const onGpuLost = () => {
   if (gpuLost) return; gpuLost = true;
   if (!SAFE) {
-    store.set('safe', 1);
+    store.set('safe2', 1);
     gpuMsg('Видеопамяти телефона не хватило — перезапускаю игру в облегчённом режиме…', true);
     setTimeout(() => location.reload(), 1800);
   } else gpuMsg('Графика телефона сбросилась даже в облегчённом режиме. Закройте другие вкладки и приложения и откройте игру снова.', true);
 };
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); onGpuLost(); });
 setInterval(() => { const gl = renderer.getContext(); if (gl && gl.isContextLost && gl.isContextLost()) onGpuLost(); }, 2000);
-const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.25, 2600);
 function resize() {
   // visualViewport follows the browser bars sliding in/out (Yandex/Chrome on phones), innerWidth may lag
   const vv = window.visualViewport, w = Math.round(vv ? vv.width : innerWidth) || innerWidth, h = Math.round(vv ? vv.height : innerHeight) || innerHeight;
@@ -107,14 +112,21 @@ function show(id) {
 let toastT = 0;
 function toast(msg, dur = 1.8) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); toastT = dur; }
 
-// ---------------------------------------------------------------- environments (cached)
+// ---------------------------------------------------------------- environments (keep showroom + at most 1 active race HDRI)
 const envCache = new Map();
+const SHOWROOM_HDR = 'qwantani_dusk_2_puresky';
 async function getEnv(name) {
   if (envCache.has(name)) return envCache.get(name);
+  // free previous race HDRI so GPU memory doesn't accumulate across lighting modes
+  for (const [k, old] of [...envCache.entries()]) {
+    if (k === SHOWROOM_HDR || k === name) continue;
+    envCache.delete(k);
+    old.hdr?.dispose(); old.rt?.dispose();
+  }
   const hdr = await loadHDR(`assets/hdri/${name}.hdr`);
   hdr.mapping = THREE.EquirectangularReflectionMapping;
-  const env = pmrem.fromEquirectangular(hdr).texture;
-  const r = { hdr, env }; envCache.set(name, r); return r;
+  const rt = pmrem.fromEquirectangular(hdr);
+  const r = { hdr, env: rt.texture, rt }; envCache.set(name, r); return r;
 }
 
 // ---------------------------------------------------------------- showroom (menu / garage)
@@ -130,8 +142,7 @@ const show3d = { scene: new THREE.Scene(), car: null, carId: null, angle: 0.8, d
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x0c0f14, roughness: 0.9 }));
   ground.rotation.x = -Math.PI / 2; ground.position.y = -0.01; sc.add(ground);
   const key = new THREE.DirectionalLight(0xffffff, 2.4); key.position.set(4, 8, 3); key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024); Object.assign(key.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 1, far: 20 }); key.shadow.bias = -0.0005;
-  sc.add(key); sc.add(new THREE.HemisphereLight(0xbfd4ff, 0x202020, 0.6));
+  key.shadow.mapSize.set(1024, 1024); Object.assign(key.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 1, far: 20 }); key.shadow.bias = -0.0005;  sc.add(key); sc.add(new THREE.HemisphereLight(0xbfd4ff, 0x202020, 0.6));
   const rim = new THREE.DirectionalLight(0xff8a6a, 1.4); rim.position.set(-5, 3, -6); sc.add(rim);
   canvas.addEventListener('pointerdown', (e) => { if (state === 'menu' || state === 'garage') { show3d.drag = true; show3d.lx = e.clientX; } });
   addEventListener('pointerup', () => (show3d.drag = false));
@@ -139,8 +150,9 @@ const show3d = { scene: new THREE.Scene(), car: null, carId: null, angle: 0.8, d
 }
 async function showroomCar(id) {
   const spec = specOf(id);
+  pinCarTemplates([id]);
   const tpl = await loadCarTemplate(spec);
-  if (show3d.car) { show3d.scene.remove(show3d.car.root); }
+  if (show3d.car) { show3d.car.dispose(); show3d.car = null; }
   const car = new Car(spec, tpl, { isPlayer: true, color: S.colors[id] || spec.defaultColor, quality: 2 });
   car.root.position.set(0, 0, 0); show3d.scene.add(car.root);
   show3d.car = car; show3d.carId = id;
@@ -210,7 +222,7 @@ function buildSetup(kind = 'track') {
   sync();
 }
 function buildSettings() {
-  chipGroup('#qQ', S.quality, (v) => { S.quality = v; saveS(); store.set('safe', 0); toast('Применится в следующем заезде'); });
+  chipGroup('#qQ', S.quality, (v) => { S.quality = v; saveS(); store.set('safe2', 0); toast('Применится в следующем заезде'); });
   chipGroup('#qSteer', S.steer, async (v) => { S.steer = v; saveS(); if (v === 'tilt') { const ok = await input.enableTilt(true); if (!ok) toast('Нет доступа к датчику'); } else input.enableTilt(false); applyTouchMode(); });
   chipGroup('#qAssist', S.assist, (v) => { S.assist = +v; saveS(); if (session) session.player.veh.assist = session.mode === 'drift' ? Math.min(S.assist, 0.3) : S.assist; });
   chipGroup('#qGear', S.gear, (v) => { S.gear = v; saveS(); if (session) session.player.veh.auto = v === 'auto'; });
@@ -245,6 +257,7 @@ function applyTouchMode() { $('#touch').classList.toggle('tilt', S.steer === 'ti
 
 function goMenu() {
   state = 'menu'; show('menu');
+  if (pr !== basePR) { pr = basePR; resize(); }
   $('#menuCar').innerHTML = `${specOf(S.car).name}<small>${specOf(S.car).cls}-КЛАСС · ${specOf(S.car).drive}</small>`;
   if (show3d.carId !== S.car) showroomCar(S.car);
   audio.music('menu');
@@ -436,7 +449,7 @@ function onNetMessage(m, from) {
 }
 function pushSnap(c, m) {
   c.snaps = c.snaps || [];
-  c.snaps.push({ t: performance.now(), x: m.x, y: m.y, z: m.z, yaw: m.yaw, u: m.u, w: m.w, st: m.st, rpm: m.rpm, b: m.b });
+  c.snaps.push({ t: performance.now(), x: m.x, y: m.y, z: m.z, yaw: m.yaw, u: m.u, w: m.w, st: m.st, rpm: m.rpm, b: m.b, j: m.j ? 1 : 0 });
   if (c.snaps.length > 12) c.snaps.shift();
   c.lap = m.lap; c.progress = m.prog; if (m.fin && !c.finished) { c.finished = true; c.finishTime = m.ft; }
 }
@@ -445,16 +458,32 @@ const AI_NAMES = ['K. Takahashi', 'R. Sato', 'T. Nakazato', 'S. Kobayashi', 'M. 
 // ---------------------------------------------------------------- session
 const camRig = new CamRig(camera);
 function disposeTree(o) {
-  if (o.userData.shared) return;
+  if (!o || o.userData.shared) return;
   for (const ch of o.children) disposeTree(ch);
   if (o.geometry) o.geometry.dispose();
-  if (o.material) for (const m of Array.isArray(o.material) ? o.material : [o.material]) { if (!m.userData.keep) { for (const k in m) if (m[k] && m[k].isTexture && !m[k].userData.keep && k !== 'envMap') m[k].dispose(); m.dispose(); } }
+  if (o.material) for (const m of Array.isArray(o.material) ? o.material : [o.material]) { if (m && !m.userData.keep) { for (const k in m) if (m[k] && m[k].isTexture && !m[k].userData.keep && k !== 'envMap') disposeTexture(m[k]); m.dispose(); } }
+}
+function disposeSession(s) {
+  if (!s) return;
+  disposeTree(s.world);
+  if (s.cars) for (const c of s.cars) c.dispose();
+  if (s.ghost) s.ghost.dispose();
+  if (s.traffic) s.traffic.dispose();
+  if (s.skids) s.skids.dispose();
+  if (s.smoke) s.smoke.dispose();
+  if (s.scene) s.scene.clear();
+  clearProtoCache();
+  clearLifeCache();
+  clearWorldGLTFs();
+  renderer.renderLists?.dispose?.();
 }
 
 async function startSession(cfg) {
   state = 'loading'; show([]); loading(true, 0.05, 'Подготовка…');
   audio.music(null); audio.stopEngines(); audio.stopLoops();
-  if (session) { disposeTree(session.world); session = null; }
+  if (session) { disposeSession(session); session = null; }
+  if (pr !== basePR) { pr = basePR; resize(); }
+  fpsAvg = 60; slowT = fastT = 0;
   const Q = { level: qLevel() };
   const def = TRACKS[cfg.track];
   const lightName = cfg.light === 'auto' || !cfg.light ? def.lighting : cfg.light;
@@ -470,9 +499,9 @@ async function startSession(cfg) {
     const sun = new THREE.DirectionalLight(L.sun, L.sunInt);
     sun.castShadow = Q.level >= 1;
     const sm = Q.level >= 2 ? 2048 : 1024; sun.shadow.mapSize.set(sm, sm);
-    Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 260 });
-    sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
-    scene.add(sun, sun.target);
+    const shR = Q.level >= 2 ? 45 : 30;
+    Object.assign(sun.shadow.camera, { left: -shR, right: shR, top: shR, bottom: -shR, near: 1, far: 260 });
+    sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;    scene.add(sun, sun.target);
     scene.add(new THREE.HemisphereLight(L.night ? 0x334466 : 0xcfe0ff, 0x3a3226, L.night ? 0.25 : 0.35));
     renderer.shadowMap.type = Q.level >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
 
@@ -498,6 +527,7 @@ async function startSession(cfg) {
         }
       }
     }
+    pinCarTemplates([...new Set(entries.map((e) => e.car))]);
     let k = 0;
     for (const e of entries) {
       const spec = specOf(e.car);
@@ -526,7 +556,8 @@ async function startSession(cfg) {
     const wantTraffic = cfg.mode === 'traffic' || cfg.mode === 'city' || (cfg.online && OPEN_ENVS.includes(def.env));
     if (wantTraffic && OPEN_ENVS.includes(def.env)) {
       loading(true, 0.93, 'Трафик…');
-      const kinds = await loadTrafficKinds(L.night);
+      const kinds = await loadTrafficKinds(L.night, Q.level);
+      const tCull = [200, 280, 480][Q.level];
       if (kinds.length && def.env === 'metro') {
         const { METRO_TRAFFIC_LOOPS } = await import('./metro.js');
         const lanes = [];
@@ -534,13 +565,13 @@ async function startSession(cfg) {
           const p = new TrackPath(new Track({ points: rounded(loop, 12), width: 16, limit: 5 }));
           lanes.push({ path: p, lat: -2.1, dir: 1, vmin: 35, vmax: 55 }, { path: p, lat: 2.1, dir: -1, vmin: 35, vmax: 55 });
         }
-        traffic = new Traffic(scene, kinds, lanes[0].path, lanes, { perLane: Math.max(1, Math.round([2, 3, 4][Q.level] * dens)), seed: 5, night: L.night });
+        traffic = new Traffic(scene, kinds, lanes[0].path, lanes, { perLane: Math.max(1, Math.round([2, 3, 4][Q.level] * dens)), seed: 5, night: L.night, cullRange: tCull });
       } else if (kinds.length) {
         const per = Math.max(2, Math.round([5, 7, 10][Q.level] * dens));
         const lanes = def.env === 'highway'
           ? [...[-5.4, -1.8, 1.8, 5.4].map((lat, k) => ({ lat, dir: 1, vmin: 75 + k * 8, vmax: 105 + k * 12 })), ...[11.6, 15.2, 18.8, 22.4].map((lat) => ({ lat, dir: -1, vmin: 80, vmax: 120 }))]
           : [{ lat: -5.4, dir: 1, vmin: 35, vmax: 55 }, { lat: -1.9, dir: 1, vmin: 40, vmax: 60 }, { lat: 1.9, dir: -1, vmin: 40, vmax: 60 }, { lat: 5.4, dir: -1, vmin: 35, vmax: 55 }];
-        traffic = new Traffic(scene, kinds, new TrackPath(track), lanes, { perLane: def.env === 'highway' ? per : Math.ceil(per / 2), seed: 99, night: L.night, keepClear: [track.length - 160, 40] });
+        traffic = new Traffic(scene, kinds, new TrackPath(track), lanes, { perLane: def.env === 'highway' ? per : Math.ceil(per / 2), seed: 99, night: L.night, keepClear: [track.length - 160, 40], cullRange: tCull });
       }
     }
     // player headlight at night
@@ -553,7 +584,7 @@ async function startSession(cfg) {
     if (L.night) smoke.setTint(0x777777);
     session = {
       cfg, mode: cfg.mode, online: !!cfg.online, scene, track, world, cars, player, sun, L, Q, ghost, traffic,
-      skids, smoke, time: -3.6, phase: 'countdown', acc: 0, laps: cfg.mode === 'race' ? cfg.laps : Infinity,
+      skids, smoke, time: -3.6, elapsed: 0, phase: 'countdown', acc: 0, laps: cfg.mode === 'race' ? cfg.laps : Infinity,
       drift: { score: 0, chain: 0, mult: 1, timer: 120, best: store.get('drift.' + cfg.track, 0), idle: 0 },
       ghostRec: [], ghostBest: store.get(`ghost.${cfg.track}.${player.spec.id}`, null), bestLap: store.get(`best.${cfg.track}`, 0),
       lastBeep: 4, finishedAt: 0, netT: 0, hudT: 0,
@@ -593,7 +624,8 @@ function pause() { if (state !== 'race') return; state = 'paused'; show(['hud', 
 function resume() { if (state !== 'paused') return; state = 'race'; show(['hud', 'touch']); }
 function quitSession(silent) {
   if (session && session.online && net.host && !silent) net.send({ t: 'lobbyback' });
-  if (session) { disposeTree(session.world); session.scene.clear(); session = null; }
+  if (session) { disposeSession(session); session = null; }
+  pinCarTemplates([S.car]);
   audio.stopEngines(); audio.stopLoops();
   if (net.active && !silent) { state = 'online'; show('online'); buildOnline(); audio.music('menu'); return; }
   if (!silent) goMenu();
@@ -669,7 +701,8 @@ function step(dt) {
     s.acc -= H; n++;
   }
   if (n === 8) s.acc = 0;
-  if (s.traffic && s.phase !== 'countdown') s.traffic.update(dt, cars);
+  camera.getWorldDirection(_camFwd);
+  if (s.traffic && s.phase !== 'countdown') s.traffic.update(dt, cars, camera.position, _camFwd);
   // remote interpolation (render 110ms behind)
   const now = performance.now() - 110;
   for (const c of cars) if (c.remote && c.snaps && c.snaps.length) interpRemote(c, now, track);
@@ -711,7 +744,7 @@ function step(dt) {
     if (s.netT <= 0) {
       s.netT = 1 / 15;
       const v = player.veh;
-      net.send({ t: 's', x: +v.x.toFixed(2), y: +v.y.toFixed(2), z: +v.z.toFixed(2), yaw: +v.yaw.toFixed(3), u: +v.u.toFixed(2), w: +v.w.toFixed(2), st: +v.steer.toFixed(2), rpm: Math.round(v.rpm), b: v.ctrl.brake > 0.2 ? 1 : 0, lap: player.lap, prog: +player.progress.toFixed(1), fin: player.finished ? 1 : 0, ft: player.finishTime });
+      net.send({ t: 's', x: +v.x.toFixed(2), y: +v.y.toFixed(2), z: +v.z.toFixed(2), yaw: +v.yaw.toFixed(3), u: +v.u.toFixed(2), w: +v.w.toFixed(2), st: +v.steer.toFixed(2), rpm: Math.round(v.rpm), b: v.ctrl.brake > 0.2 ? 1 : 0, lap: player.lap, prog: +player.progress.toFixed(1), fin: player.finished ? 1 : 0, ft: player.finishTime, j: v.bounceOn ? 1 : 0 });
       if (net.host) {
         const a = cars.filter((c) => c.ai).map((c) => { const v2 = c.veh; return { id: c.id, x: +v2.x.toFixed(2), y: +v2.y.toFixed(2), z: +v2.z.toFixed(2), yaw: +v2.yaw.toFixed(3), u: +v2.u.toFixed(2), w: 0, st: +v2.steer.toFixed(2), rpm: Math.round(v2.rpm), b: v2.ctrl.brake > 0.2 ? 1 : 0, lap: c.lap, prog: +c.progress.toFixed(1), fin: c.finished ? 1 : 0, ft: c.finishTime }; });
         if (a.length) net.send({ t: 'ai', a });
@@ -734,6 +767,11 @@ function interpRemote(c, t, track) {
     let dy = b.yaw - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); v.yaw = a.yaw + dy * k;
   }
   v.u = b.u; v.w = b.w; v.steer = b.st; v.rpm = b.rpm; v.ctrl.brake = b.b;
+  // suspension bounce (Maybach GLS): the sender only says on/off, the hop itself is animated here like on its side
+  const bdt = Math.min(0.1, Math.max(0, (t - (c.bounceClock ?? t)) / 1000)); c.bounceClock = t;
+  v.bounceOn = !!b.j;
+  v.bounceAmp += ((v.bounceOn ? 1 : 0) - v.bounceAmp) * Math.min(1, bdt * 4);
+  if (v.bounceAmp > 0.001) v.bounceT += bdt; else v.bounceT = 0;
   track.query(v.x, v.z, v.hint, v.q); v.hint = v.q.i;
 }
 
@@ -882,14 +920,16 @@ function hud(dt) {
   $('#fps').textContent = `${Math.round(fpsAvg)} FPS · ${info.calls} dc · ${(info.triangles / 1000).toFixed(0)}k tri · ${pr.toFixed(2)}x`;
 }
 
+const _camFwd = new THREE.Vector3();
 // ---------------------------------------------------------------- effects + audio per frame
 function effects(dt) {
   const s = session, camPos = camera.position;
+  camera.getWorldDirection(_camFwd);
   for (const c of s.cars) {
     const v = c.veh;
     const near = (v.x - camPos.x) ** 2 + (v.z - camPos.z) ** 2 < 90 * 90;
     c.syncVisual(dt, v.ctrl.brake > 0.15 && !v.reverse);
-    const lodD = [25, 40, 70][s.Q.level];
+    const lodD = [18, 30, 60][s.Q.level]; // full-detail originals are heavy; the 5 cm stand-in is indistinguishable this far
     c.setLOD(!c.isPlayer && (v.x - camPos.x) ** 2 + (v.z - camPos.z) ** 2 > lodD * lodD);
     if (!near || c.ghost) continue;
     const slip = Math.max(0, v.slipR - 0.14) * 3.2 + v.wheelspin * 0.8 + (v.ctrl.handbrake && Math.abs(v.u) > 3 ? 0.8 : 0) + (v.ctrl.brake > 0.9 && Math.abs(v.u) > 12 && v.slipF > 0.12 ? 0.5 : 0);
@@ -908,7 +948,7 @@ function effects(dt) {
   s.smoke.update(dt);
   // distance culling of scenery chunks (instanced cells)
   const T = s.track;
-  if (T && T.animators) for (const a of T.animators) a(dt, camPos, s.cars);
+  if (T && T.animators) for (const a of T.animators) a(dt, camPos, s.cars, _camFwd);
   if (T && T.cullables && T.cullables.length) {
     s.cullT = (s.cullT || 0) - dt;
     if (s.cullT <= 0) {
@@ -934,13 +974,17 @@ function effects(dt) {
 }
 
 // ---------------------------------------------------------------- dynamic resolution
-let fpsAvg = 60, slowT = 0, fastT = 0;
+// Never crushes resolution to 0.60x pixel soup: stays >= 1.0x (CSS native) with MSAA on.
+let fpsAvg = 60, slowT = 0, fastT = 0, safeCleared = false;
 function adapt(dt) {
   fpsAvg += (1 / Math.max(dt, 1e-3) - fpsAvg) * 0.05;
-  if (S.quality !== 'auto' || state !== 'race') return;
-  if (fpsAvg < 48) { slowT += dt; fastT = 0; } else if (fpsAvg > 58) { fastT += dt; slowT = 0; } else { slowT = fastT = 0; }
-  if (slowT > 1.2 && pr > 0.6) { pr = Math.max(0.6, pr - 0.1); resize(); slowT = 0; }
-  if (fastT > 4 && pr < maxPR) { pr = Math.min(maxPR, pr + 0.05); resize(); fastT = 0; }
+  if (state !== 'race' || !session) return;
+  session.elapsed = (session.elapsed || 0) + dt;
+  if (SAFE && !safeCleared && session.elapsed > 15) { safeCleared = true; store.set('safe2', 0); }
+  if (S.quality !== 'auto' || session.elapsed < 2.5) return;
+  if (fpsAvg < 38) { slowT += dt; fastT = 0; } else if (fpsAvg > 52) { fastT += dt; slowT = 0; } else { slowT = fastT = 0; }
+  if (slowT > 2.0 && pr > minPR) { pr = Math.max(minPR, +(pr - 0.1).toFixed(2)); resize(); slowT = 0; }
+  if (fastT > 2.5 && pr < maxPR) { pr = Math.min(maxPR, +(pr + 0.1).toFixed(2)); resize(); fastT = 0; }
 }
 
 // ---------------------------------------------------------------- main loop
@@ -990,8 +1034,7 @@ function tick(dt) {
     await tapToStart();
     loading(false);
     goMenu();
-    // preload other car templates in the background (so garage is instant)
-    for (const c of CARS) await loadCarTemplate(c).catch(() => {});
+    // Do NOT preload all 49 cars at boot — that caused iPhone Safari Jetsam OOM crashes! Cars load on-demand.
   } catch (e) {
     console.error(e); loading(true, 1, 'Ошибка загрузки: ' + e.message);
   }

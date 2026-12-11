@@ -5,10 +5,12 @@ import { loadGLTF } from './assets.js';
 import { rng } from './track.js';
 
 const cache = new Map();
+export function clearLifeCache() { cache.clear(); }
 async function loadAnim(name) {
   if (!cache.has(name)) cache.set(name, loadGLTF(`assets/p2/${name}.glb`).catch(() => null));
   return cache.get(name);
 }
+const inFront = (dx, dz, d2, fwd) => !fwd || d2 < 144 || (dx * fwd.x + dz * fwd.z) > -10;
 // skinned-safe deep clone (same idea as SkeletonUtils.clone)
 function cloneSkinned(src) {
   const clone = src.clone(true);
@@ -55,17 +57,17 @@ export async function addPedestrians(track, paths, count, { seed = 11, range = 1
     return [p[0][0], p[0][1], 0];
   };
   let tick = 0;
-  track.animators.push((dt, cam, cars) => {
+  track.animators.push((dt, cam, cars, camFwd) => {
     tick++;
     for (const w of walkers) {
       w.s += w.v * dt;
       const [x, z, yaw] = at(w);
-      const d2 = (x - cam.x) ** 2 + (z - cam.z) ** 2;
-      const vis = d2 < range * range; w.obj.visible = vis; if (!vis) continue;
+      const dx = x - cam.x, dz = z - cam.z, d2 = dx * dx + dz * dz;
+      const vis = d2 < range * range && inFront(dx, dz, d2, camFwd); w.obj.visible = vis; if (!vis) continue;
       // step aside from cars on the sidewalk
       for (const c of cars) { const v = c.veh; if ((v.x - x) ** 2 + (v.z - z) ** 2 < 9 && Math.abs(v.u) > 2) { w.off = Math.max(-3, Math.min(3, w.off + (Math.random() < 0.5 ? -1 : 1) * 2)); w.v *= -1; break; } }
       w.obj.position.set(x, 0, z); w.obj.rotation.y = yaw; w.obj.scale.setScalar(w.sc);
-      if (d2 < 60 * 60 || (tick & 3) === 0) w.mixer.update(d2 < 60 * 60 ? dt : dt * 4);
+      if (d2 < 45 * 45 || (tick & 3) === 0) w.mixer.update(d2 < 45 * 45 ? dt : dt * 4);
     }
   });
 }
@@ -85,12 +87,12 @@ export async function addSpectators(track, spots, { seed = 51, range = 160 } = {
     mixer.update(0); list.push({ obj, mixer, base: obj.rotation.y, ph: R() * 6 });
   });
   let tick = 0;
-  track.animators.push((dt, cam) => {
+  track.animators.push((dt, cam, _cars, camFwd) => {
     tick++;
     for (const p of list) {
-      const d2 = (p.obj.position.x - cam.x) ** 2 + (p.obj.position.z - cam.z) ** 2;
-      const vis = d2 < range * range; p.obj.visible = vis; if (!vis) continue;
-      if (d2 < 50 * 50 || (tick & 7) === 0) { p.ph += dt; p.obj.rotation.y = p.base + Math.sin(p.ph * 0.5) * 0.25; p.mixer.update(d2 < 50 * 50 ? dt : dt * 8); }
+      const dx = p.obj.position.x - cam.x, dz = p.obj.position.z - cam.z, d2 = dx * dx + dz * dz;
+      const vis = d2 < range * range && inFront(dx, dz, d2, camFwd); p.obj.visible = vis; if (!vis) continue;
+      if (d2 < 40 * 40 || (tick & 7) === 0) { p.ph += dt; p.obj.rotation.y = p.base + Math.sin(p.ph * 0.5) * 0.25; p.mixer.update(d2 < 40 * 40 ? dt : dt * 8); }
     }
   });
 }
@@ -104,14 +106,17 @@ export async function addGulls(track, centers, perFlock, { seed = 21 } = {}) {
     const mixer = new THREE.AnimationMixer(obj); if (g.animations[0]) { const a = mixer.clipAction(g.animations[0]); a.play(); a.time = R(); a.timeScale = 0.8 + R() * 0.4; }
     birds.push({ obj, mixer, cx: cx + (R() - 0.5) * 30, cz: cz + (R() - 0.5) * 30, r: 25 + R() * 45, a: R() * 6.28, w: (0.18 + R() * 0.15) * (R() < 0.3 ? -1 : 1), h: h + R() * 18, bob: R() * 6.28 });
   }
-  track.animators.push((dt, cam) => {
+  let tick = 0;
+  track.animators.push((dt, cam, _cars, camFwd) => {
+    tick++;
     for (const b of birds) {
       b.a += b.w * dt; b.bob += dt;
       const x = b.cx + Math.cos(b.a) * b.r, z = b.cz + Math.sin(b.a) * b.r;
-      const vis = (x - cam.x) ** 2 + (z - cam.z) ** 2 < 400 * 400; b.obj.visible = vis; if (!vis) continue;
+      const dx = x - cam.x, dz = z - cam.z, d2 = dx * dx + dz * dz;
+      const vis = d2 < 320 * 320 && inFront(dx, dz, d2, camFwd); b.obj.visible = vis; if (!vis) continue;
       b.obj.position.set(x, b.h + Math.sin(b.bob * 0.7) * 3, z);
       b.obj.rotation.set(0, -b.a + (b.w > 0 ? 0 : Math.PI), (b.w > 0 ? -0.25 : 0.25));
-      b.mixer.update(dt);
+      if (d2 < 70 * 70 || (tick & 1) === 0) b.mixer.update(d2 < 70 * 70 ? dt : dt * 2);
     }
   });
 }
@@ -129,10 +134,12 @@ export async function addPigeons(track, spots, perSpot, { seed = 31 } = {}) {
     const hx = sx + (R() - 0.5) * 10, hz = sz + (R() - 0.5) * 10;
     list.push({ obj, mixer, idle, flap, hx, hz, x: hx, z: hz, y: 0, st: 0, t: 0, dx: 0, dz: 0, yaw: R() * 6.28 });
   }
-  track.animators.push((dt, cam, cars) => {
+  let tick = 0;
+  track.animators.push((dt, cam, cars, camFwd) => {
+    tick++;
     for (const p of list) {
-      const d2 = (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2;
-      const vis = d2 < 120 * 120 || p.st === 1; p.obj.visible = vis; if (!vis) continue;
+      const dx = p.x - cam.x, dz = p.z - cam.z, d2 = dx * dx + dz * dz;
+      const vis = (d2 < 90 * 90 || p.st === 1) && inFront(dx, dz, d2, camFwd); p.obj.visible = vis; if (!vis) continue;
       if (p.st === 0) { // idle: scatter if a fast car is close
         for (const c of cars) { const v = c.veh; if ((v.x - p.x) ** 2 + (v.z - p.z) ** 2 < 14 * 14 && Math.abs(v.u) > 3) {
           p.st = 1; p.t = 0; const a = Math.atan2(p.x - v.x, p.z - v.z) + (Math.random() - 0.5); p.dx = Math.sin(a) * 7; p.dz = Math.cos(a) * 7; p.yaw = a;
@@ -146,7 +153,7 @@ export async function addPigeons(track, spots, perSpot, { seed = 31 } = {}) {
         if (p.t > 7) { p.st = 0; p.y = 0; p.flap.stop(); p.idle.reset().play(); }
       }
       p.obj.position.set(p.x, p.y, p.z); p.obj.rotation.y = p.yaw;
-      p.mixer.update(dt);
+      if (d2 < 35 * 35 || p.st === 1 || (tick & 3) === 0) p.mixer.update(d2 < 35 * 35 || p.st === 1 ? dt : dt * 4);
     }
   });
 }
@@ -164,21 +171,30 @@ export async function addHelicopter(track, cx, cz, r, h) {
   });
 }
 
-// ---------------------------------------------------------------- boats drifting along a line segment
+// ---------------------------------------------------------------- boats drifting along a line segment (instanced: 1 draw call)
 export async function addBoats(track, lanes, { seed = 41 } = {}) {
   const g = await loadAnim('p_boat'); if (!g) return;
   const live = ensure(track), R = rng(seed), list = [];
+  g.scene.updateMatrixWorld(true);
+  const parts = [];
+  g.scene.traverse((o) => { if (o.isMesh) parts.push({ geo: o.geometry, mat: o.material, rel: o.matrixWorld.clone() }); });
+  if (!parts.length) return;
   for (const [x0, z0, x1, z1, y, n] of lanes) for (let k = 0; k < n; k++) {
-    const obj = g.scene.clone(true); obj.scale.setScalar(1 + R() * 0.6); live.add(obj);
-    list.push({ obj, x0, z0, x1, z1, y, t: R(), v: (0.004 + R() * 0.006) * (R() < 0.5 ? 1 : -1), ph: R() * 6 });
+    list.push({ x0, z0, x1, z1, y, t: R(), v: (0.004 + R() * 0.006) * (R() < 0.5 ? 1 : -1), ph: R() * 6, sc: 1 + R() * 0.6 });
   }
+  const ims = parts.map((p) => { const im = new THREE.InstancedMesh(p.geo, p.mat, list.length); im.frustumCulled = false; im.userData.shared = true; live.add(im); return { im, rel: p.rel }; });
+  const m4 = new THREE.Matrix4(), wm = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), pos = new THREE.Vector3(), sc = new THREE.Vector3();
   track.animators.push((dt) => {
-    for (const b of list) {
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
       b.t += b.v * dt; if (b.t > 1 || b.t < 0) { b.v *= -1; b.t = Math.max(0, Math.min(1, b.t)); }
       b.ph += dt;
-      b.obj.position.set(b.x0 + (b.x1 - b.x0) * b.t, b.y + Math.sin(b.ph * 1.3) * 0.08, b.z0 + (b.z1 - b.z0) * b.t);
-      b.obj.rotation.set(Math.sin(b.ph) * 0.04, Math.atan2(b.x1 - b.x0, b.z1 - b.z0) + (b.v < 0 ? Math.PI : 0), Math.sin(b.ph * 0.8) * 0.05);
+      pos.set(b.x0 + (b.x1 - b.x0) * b.t, b.y + Math.sin(b.ph * 1.3) * 0.08, b.z0 + (b.z1 - b.z0) * b.t);
+      e.set(Math.sin(b.ph) * 0.04, Math.atan2(b.x1 - b.x0, b.z1 - b.z0) + (b.v < 0 ? Math.PI : 0), Math.sin(b.ph * 0.8) * 0.05);
+      q.setFromEuler(e); sc.setScalar(b.sc); m4.compose(pos, q, sc);
+      for (const p of ims) { wm.multiplyMatrices(m4, p.rel); p.im.setMatrixAt(i, wm); }
     }
+    for (const p of ims) p.im.instanceMatrix.needsUpdate = true;
   });
 }
 

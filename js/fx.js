@@ -39,6 +39,7 @@ export class Skids {
     this.last.set(key, { x, y, z, rx, rz });
   }
   clear() { this.alpha.fill(0); this.mesh.geometry.attributes.alpha.needsUpdate = true; this.last.clear(); }
+  dispose() { this.mesh.parent?.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); }
 }
 
 export class Smoke {
@@ -88,5 +89,11 @@ export class Smoke {
     }
     this.mesh.count = n;
     this.mesh.instanceMatrix.needsUpdate = true; this.mesh.geometry.attributes.aAlpha.needsUpdate = true;
+  }
+  dispose() {
+    this.mesh.parent?.remove(this.mesh);
+    this.mesh.geometry.dispose();
+    this.mesh.material.uniforms.map.value.dispose();
+    this.mesh.material.dispose();
   }
 }

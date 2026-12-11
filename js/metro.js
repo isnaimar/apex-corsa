@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { pbrMaterial, fetchJSON } from './assets.js';
 import { scatterVeg, vegList, instanceProto, rng } from './track.js';
-import { loadSet, placeProps, BUILDINGS_TALL, BUILDINGS_MID, BUILDINGS_LOW } from './cityprops.js';
+import { loadSet, placeProps, emitBuildingLists, BUILDINGS_TALL, BUILDINGS_MID, BUILDINGS_LOW } from './cityprops.js';
 import { FACADE_STYLE, facadeMaterial } from './facade.js';
 import { addPedestrians, addGulls, addPigeons, addHelicopter, addBoats, addFerris, addFountainJets } from './life.js';
 
@@ -314,7 +314,7 @@ export async function buildMetro(track, group, Q, L, onProgress) {
     if (!lit.has(m)) { const n = m.clone(); n.emissiveMap = m.map; n.emissive = new THREE.Color(0xffd7a0); n.emissiveIntensity = 0.5; lit.set(m, n); }
     return lit.get(m);
   };
-  for (const [p, list] of lists) { const st = FACADE_STYLE[p.name]; instanceProto(group, p.proto, list, { cast: Q.level >= 2 && p.h < 40, matFor: st ? () => facadeMaterial(st, night) : matFor, cell: 240, cull: track.cullables }); }
+  emitBuildingLists(group, lists, { Q, night, cell: 260, cull: track.cullables, matFor });
   onProgress('Улицы оживают');
   await dressMetro(track, group, Q, night, R, segs, blocks, matFor);
 }
@@ -328,8 +328,9 @@ async function dressMetro(track, group, Q, night, R, segs, blocks, matFor) {
   const P = M.PARK, pcx = (P[0] + P[2]) / 2, pcz = (P[1] + P[3]) / 2;
   const nearPark = (x, z) => x > P[0] + 9 && x < P[2] - 9 && z > P[1] + 9 && z < P[3] - 9;
 
-  // --- along every street: lamps, then a rotating mix of furniture between them
-  const lampStep = [40, 32, 26][lvl];
+  // --- along every street: lamps (procedural 48-tri instanced instead of 7.8k-tri p_lamp.glb!), plus street furniture
+  const lampStep = [42, 34, 28][lvl];
+  const lamps = [];
   const furn = [[0, 'l_cityitems'], [11, 'l_cityitems'], [8, 'l_cityitems'], [2, 'l_cityitems'], [12, 'l_cityitems'], [9, 'p_props2'], [3, 'p_props2'], [6, 'p_props2'], [15, 'l_cityitems'], [20, 'l_cityitems']];
   let fk = 0, stopK = 0;
   for (const [x0, z0, x1, z1] of segs) {
@@ -338,9 +339,10 @@ async function dressMetro(track, group, Q, night, R, segs, blocks, matFor) {
       for (let t = 16; t < len - 14; t += lampStep) {
         const x = vert ? x0 + side * (M.HALF + 1.3) : Math.min(x0, x1) + t, z = vert ? Math.min(z0, z1) + t : z0 + side * (M.HALF + 1.3);
         if (inRiver(x)) continue;
-        // lamp arm (+X in model) points at the road
+        // lamp arm (-X in model) points at the road
         const ry = vert ? (side > 0 ? Math.PI : 0) : (side > 0 ? Math.PI / 2 : -Math.PI / 2);
-        add('p_lamp', x, z, ry);
+        lamps.push({ x, z, ry });
+        if (track.colliders) track.colliders.addCircle(x, z, 0.35);
         // furniture half-way to the next lamp, a little further from the kerb
         const t2 = t + lampStep / 2; if (t2 > len - 14) continue;
         const fx = vert ? x0 + side * (M.HALF + 2.6) : Math.min(x0, x1) + t2, fz = vert ? Math.min(z0, z1) + t2 : z0 + side * (M.HALF + 2.6);
@@ -351,22 +353,33 @@ async function dressMetro(track, group, Q, night, R, segs, blocks, matFor) {
       }
     }
   }
-  // --- night: warm light pools under every lamp + glowing heads (2 instanced draws for the whole city)
-  if (night && items.get('p_lamp')) {
-    const lamps = items.get('p_lamp');
-    const cv = document.createElement('canvas'); cv.width = cv.height = 64; const c2 = cv.getContext('2d');
-    const gr = c2.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,200,130,0.9)'); gr.addColorStop(0.5, 'rgba(255,170,90,0.35)'); gr.addColorStop(1, 'rgba(255,150,80,0)');
-    c2.fillStyle = gr; c2.fillRect(0, 0, 64, 64);
-    const poolMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
-    const pg = new THREE.PlaneGeometry(16, 16); pg.rotateX(-Math.PI / 2);
-    const pools = new THREE.InstancedMesh(pg, poolMat, lamps.length), heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.42, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe2b0 }), lamps.length);
-    const m4 = new THREE.Matrix4();
-    lamps.forEach((l, i) => {
-      const ax = -Math.cos(l.ry), az = Math.sin(l.ry); // lamp arm = model -X in world
-      m4.makeTranslation(l.x + ax * 2.2, 0.06, l.z + az * 2.2); pools.setMatrixAt(i, m4);
-      m4.makeTranslation(l.x + ax * 0.9, 8.3, l.z + az * 0.9); heads.setMatrixAt(i, m4);
-    });
-    pools.renderOrder = 2; pools.computeBoundingSphere(); heads.computeBoundingSphere(); group.add(pools, heads);
+  if (lamps.length) {
+    const pole = new THREE.CylinderGeometry(0.08, 0.13, 8.3, 6); pole.translate(0, 4.15, 0);
+    const arm = new THREE.BoxGeometry(1.5, 0.12, 0.12); arm.translate(-0.75, 8.28, 0);
+    const poleGeo = mergeGeometries([pole.toNonIndexed(), arm.toNonIndexed()]);
+    const headGeo = new THREE.BoxGeometry(0.65, 0.14, 0.32); headGeo.translate(-1.35, 8.2, 0);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x343940, metalness: 0.65, roughness: 0.4 });
+    const headMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: night ? 0xffe2b0 : 0x000000, emissiveIntensity: 3 });
+    const ip = new THREE.InstancedMesh(poleGeo, poleMat, lamps.length);
+    const ih = new THREE.InstancedMesh(headGeo, headMat, lamps.length);
+    const m4 = new THREE.Matrix4(), qq = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), ps = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+    lamps.forEach((l, i) => { qq.setFromAxisAngle(up, l.ry); m4.compose(ps.set(l.x, 0, l.z), qq, one); ip.setMatrixAt(i, m4); ih.setMatrixAt(i, m4); });
+    ip.computeBoundingSphere(); ih.computeBoundingSphere();
+    group.add(ip, ih);
+    // --- night: warm light pools under every lamp (1 instanced draw for the whole city)
+    if (night) {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 64; const c2 = cv.getContext('2d');
+      const gr = c2.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,200,130,0.9)'); gr.addColorStop(0.5, 'rgba(255,170,90,0.35)'); gr.addColorStop(1, 'rgba(255,150,80,0)');
+      c2.fillStyle = gr; c2.fillRect(0, 0, 64, 64);
+      const poolMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+      const pg = new THREE.PlaneGeometry(16, 16); pg.rotateX(-Math.PI / 2);
+      const pools = new THREE.InstancedMesh(pg, poolMat, lamps.length);
+      lamps.forEach((l, i) => {
+        const ax = -Math.cos(l.ry), az = Math.sin(l.ry);
+        m4.makeTranslation(l.x + ax * 2.2, 0.06, l.z + az * 2.2); pools.setMatrixAt(i, m4);
+      });
+      pools.renderOrder = 2; pools.computeBoundingSphere(); group.add(pools);
+    }
   }
   // --- traffic lights on intersection corners
   const inter = new Map(); for (const [x0, z0, x1, z1] of segs) { for (const k of [x0 + ',' + z0, x1 + ',' + z1]) inter.set(k, (inter.get(k) || 0) + 1); }
@@ -431,7 +444,7 @@ async function dressMetro(track, group, Q, night, R, segs, blocks, matFor) {
     const c0 = cull.length;
     await placeProps(group, Q, night, [{ name, at }], { cull: name === 'b_skyline' ? null : cull, cast: lvl >= 2 && /l_|p_kiosk|p_tent/.test(name), cell: big ? 260 : 120, matFor: /^b_/.test(name) ? matFor : null });
     const small = /l_cityitems|p_props2|l_bench|p_banhmi|p_foodcart|l_park|p_cones/.test(name);
-    for (let i = c0; i < cull.length; i++) cull[i].userData.cullR = big ? undefined : small ? [90, 130, 190][lvl] : [180, 260, 380][lvl];
+    for (let i = c0; i < cull.length; i++) cull[i].userData.cullR = big ? undefined : small ? [75, 110, 180][lvl] : [150, 220, 360][lvl];
     const rad = { p_lamp: 0.35, p_parasol_table: 0.75, p_kiosk: 3, p_foodcart: 2, p_banhmi: 1.4, l_fountain2: 1.3, p_palms: 0.45, l_angel: 1.5, p_billboard: 0.8, b_gas_petronas: 0 }[name];
     if (rad && track.colliders) for (const a of at) track.colliders.addCircle(a.x, a.z, rad * (a.s || 1));
     if (name === 'l_cityitems' && track.colliders) for (const a of at) if (a.piece === 6 || a.piece === 1 || a.piece === 15) track.colliders.addCircle(a.x, a.z, 0.6);
@@ -447,9 +460,9 @@ async function dressMetro(track, group, Q, night, R, segs, blocks, matFor) {
   }
   walkLoops.push([[pcx + 40 - 3, P[1] + 20], [pcx + 40 - 3, P[3] - 20], [pcx + 40 + 3, P[3] - 20], [pcx + 40 + 3, P[1] + 20]]);
   walkLoops.push([[M.RIVER[0] - 9, -500], [M.RIVER[0] - 9, 500], [M.RIVER[0] - 12, 500], [M.RIVER[0] - 12, -500]]);
-  await addPedestrians(track, walkLoops, [18, 36, 64][lvl]);
-  await addGulls(track, [[105, -200, 28], [105, 250, 32], [pcx - 40, pcz + 50, 24]], [3, 5, 7][lvl]);
-  await addPigeons(track, pigeonSpots.slice(0, [4, 8, 14][lvl]), [3, 5, 6][lvl]);
+  await addPedestrians(track, walkLoops, [14, 24, 56][lvl]);
+  await addGulls(track, [[105, -200, 28], [105, 250, 32], [pcx - 40, pcz + 50, 24]], [2, 3, 6][lvl]);
+  await addPigeons(track, pigeonSpots.slice(0, [2, 4, 12][lvl]), [2, 3, 5][lvl]);
   await addHelicopter(track, -260, -260, 260, 140);
   await addBoats(track, [[105, -480, 105, 480, -2.15, [3, 5, 8][lvl]], [-700, 620, 700, 640, -2.15, 3], [620, -600, 640, 600, -2.15, 3]]);
   await addFerris(track, 30, -60, Math.PI / 2, night);

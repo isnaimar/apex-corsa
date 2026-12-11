@@ -78,15 +78,85 @@ export function assetURLAsync(path) {
 export async function fetchJSON(path) { return (await fetch(await assetURLAsync(path))).json(); }
 export async function fetchBuffer(path) { return (await fetch(await assetURLAsync(path))).arrayBuffer(); }
 
+const isMobile = typeof matchMedia !== 'undefined' && (matchMedia('(pointer:coarse)').matches || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent));
+
+export function disposeTexture(t) {
+  if (!t || !t.isTexture || t.userData?.keep) return;
+  t.dispose();
+  if (t.image && typeof t.image.close === 'function') { try { t.image.close(); } catch {} }
+}
+
+export function disposeObject3D(root) {
+  if (!root) return;
+  const geos = new Set(), mats = new Set(), texs = new Set();
+  root.traverse((o) => {
+    if (o.geometry && !o.userData?.sharedGeo) geos.add(o.geometry);
+    if (o.material) {
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+        if (!m || m.userData?.keep) continue;
+        mats.add(m);
+        for (const k in m) if (m[k] && m[k].isTexture && !m[k].userData?.keep && k !== 'envMap') texs.add(m[k]);
+      }
+    }
+  });
+  geos.forEach((g) => g.dispose());
+  texs.forEach(disposeTexture);
+  mats.forEach((m) => m.dispose());
+}
+
+const AUX_MAPS = ['normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'bumpMap', 'specularMap', 'specularIntensityMap', 'specularColorMap', 'clearcoatMap', 'clearcoatRoughnessMap', 'clearcoatNormalMap', 'lightMap'];
+function stripAuxMaps(scene) {
+  const kept = new Set(), drop = new Set();
+  scene.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (m.map) kept.add(m.map);
+      if (m.emissiveMap) kept.add(m.emissiveMap);
+      if (m.alphaMap) kept.add(m.alphaMap);
+    }
+  });
+  scene.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      let changed = false;
+      for (const k of AUX_MAPS) {
+        if (m[k]) {
+          if (!kept.has(m[k])) drop.add(m[k]);
+          m[k] = null; changed = true;
+        }
+      }
+      if (changed) m.needsUpdate = true;
+    }
+  });
+  drop.forEach(disposeTexture);
+}
+
 const gltfLoader = new GLTFLoader();
 const gltfCache = new Map();
 export function loadGLTF(path) {
-  if (!gltfCache.has(path)) gltfCache.set(path, assetURLAsync(path).then((u) => gltfLoader.loadAsync(u)));
+  if (!gltfCache.has(path)) {
+    const p = assetURLAsync(path).then((u) => gltfLoader.loadAsync(u)).then((g) => {
+      // On mobile, strip heavy normal/ARM/specular maps from world props & traffic to save huge GPU VRAM
+      // while keeping diffuse and emissive maps crisp. Cars keep full PBR materials.
+      if (isMobile && (path.startsWith('assets/p2/') || path.startsWith('assets/props/'))) stripAuxMaps(g.scene);
+      return g;
+    });
+    gltfCache.set(path, p);
+    p.catch(() => gltfCache.delete(path));
+  }
   return gltfCache.get(path);
 }
 // drop a parsed model so its meshes/textures can be reclaimed; it is parsed again when needed.
 // (The file itself stays: in the single-file build its embed tag is gone once decoded, the blob is the only copy.)
 export function forgetGLTF(path) { gltfCache.delete(path); }
+
+export function clearWorldGLTFs() {
+  for (const [path, p] of [...gltfCache.entries()]) {
+    if (path.startsWith('assets/cars/')) continue;
+    gltfCache.delete(path);
+    p.then((g) => disposeObject3D(g.scene)).catch(() => {});
+  }
+}
 
 const texLoader = new THREE.TextureLoader();
 const texCache = new Map();
@@ -100,6 +170,7 @@ export function loadTex(path, { srgb = true, repeat = 1 } = {}) {
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   t.anisotropy = maxAniso;
   t.repeat.set(repeat, repeat);
+  t.userData.keep = true;
   texCache.set(key, t);
   return t;
 }

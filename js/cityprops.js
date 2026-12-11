@@ -1,7 +1,7 @@
 // Shared library of prepared city props (assets/p2/*.glb, normalized: metres, base centred at origin, front = +Z).
 import * as THREE from 'three';
 import { loadGLTF } from './assets.js';
-import { instanceProto } from './track.js';
+import { instanceProto, batchProtos } from './track.js';
 import { FACADE_STYLE, facadeMaterial } from './facade.js';
 
 // building sets: [file, piece index or -1 for whole, footprint radius]  (radius filled from bbox at load)
@@ -10,6 +10,7 @@ export const BUILDINGS_MID = ['b_brooklyn', 'b_nyc_dwell', 'b_jp_bld', 'b_jp_apt
 export const BUILDINGS_LOW = ['b_suburb', 'b_shabby', 'b_motel', 'jp_house'];
 
 const protoCache = new Map();
+export function clearProtoCache() { protoCache.clear(); }
 function piecesOf(scene) {
   let n = scene; while (n.children.length === 1 && !n.children[0].isMesh && !/^piece_/.test(n.name)) n = n.children[0];
   // a prepared piece (piece_k, one mesh per material) is a whole model: never split it into its meshes
@@ -33,6 +34,32 @@ export async function loadSet(names) {
     out.push(...(await protoCache.get(name)));
   }
   return out;
+}
+
+// Helper: splits building lists into facade-batched (glass/office), bg_buildings-batched, and instanced unique buildings
+export function emitBuildingLists(group, lists, { Q, night, cell = 240, cull = null, matFor = (m) => m } = {}) {
+  const glass = [], office = [], bg = [], rest = [];
+  for (const [p, list] of lists) {
+    const st = FACADE_STYLE[p.name];
+    if (st === 'glass') glass.push({ proto: p.proto, list });
+    else if (st === 'office') office.push({ proto: p.proto, list });
+    else if (p.name === 'bg_buildings') bg.push({ proto: p.proto, list });
+    else rest.push([p, list]);
+  }
+  if (glass.length) {
+    const gm = facadeMaterial('glass', night, true);
+    batchProtos(group, glass, { cell, cull, matFor: () => gm, cast: false, seed: true, needUv: false });
+  }
+  if (office.length) {
+    const om = facadeMaterial('office', night, true);
+    batchProtos(group, office, { cell, cull, matFor: () => om, cast: Q.level >= 2, seed: true, needUv: false });
+  }
+  if (bg.length) {
+    batchProtos(group, bg, { cell, cull, matFor, cast: Q.level >= 2 });
+  }
+  for (const [p, list] of rest) {
+    instanceProto(group, p.proto, list, { cast: Q.level >= 2 && p.h < 40, matFor, cell, cull });
+  }
 }
 
 // scatter buildings around: opts.clearOf(x,z,r) -> allowed;  sets = [tall, mid, low] (far .. near)
@@ -71,16 +98,24 @@ export async function placeCity(group, Q, night, opts) {
     if (!lit.has(m)) { const n = m.clone(); n.emissiveMap = m.map; n.emissive = new THREE.Color(0xffd7a0); n.emissiveIntensity = 0.45; lit.set(m, n); }
     return lit.get(m);
   };
-  for (const [p, list] of lists) { const st = FACADE_STYLE[p.name]; instanceProto(group, p.proto, list, { cast: Q.level >= 2 && p.h < 40, matFor: st ? () => facadeMaterial(st, night) : matFor, cell: 220, cull }); }
+  emitBuildingLists(group, lists, { Q, night, cell: 260, cull, matFor });
   return placed;
 }
 
 // generic prop scatter: items [{name, at:[{x,y,z,ry,s}]}]
+// Small multi-piece packs (l_cityitems, p_props2, p_cones, l_park) are batched per cell with untextured materials
+// baked into vertex colors, collapsing dozens of tiny InstancedMesh draw calls into 1-2 meshes per cell.
+const BATCH_PACKS = new Set(['l_cityitems', 'p_props2', 'p_cones', 'l_park', 'p_road_signs', 'p_stadium_seats']);
 export async function placeProps(group, Q, night, items, { cull = null, cast = false, cell = 160, matFor = null } = {}) {
   for (const it of items) {
     const protos = await loadSet([it.name]); if (!protos.length || !it.at.length) continue;
     const byP = new Map();
     for (const a of it.at) { const p = protos[a.piece != null ? a.piece % protos.length : Math.floor(Math.abs(Math.sin(a.x * 12.9898 + a.z * 78.233)) * protos.length) % protos.length]; if (!byP.has(p)) byP.set(p, []); byP.get(p).push(a); }
-    for (const [p, list] of byP) instanceProto(group, p.proto, list, { cast, cell, cull, matFor: matFor || ((m) => m) });
+    if (BATCH_PACKS.has(it.name)) {
+      const entries = [...byP.entries()].map(([p, list]) => ({ proto: p.proto, list }));
+      batchProtos(group, entries, { cell, cull, cast, matFor: matFor || ((m) => m), vertexColor: true });
+    } else {
+      for (const [p, list] of byP) instanceProto(group, p.proto, list, { cast, cell, cull, matFor: matFor || ((m) => m) });
+    }
   }
 }

@@ -1,28 +1,90 @@
 // Ambient traffic: kinematic cars that follow lanes, keep distance, change lanes and react to hits.
 // Rendered with one InstancedMesh per (model, material) so dozens of cars cost only a few draw calls.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { loadGLTF } from './assets.js';
+import { normGeo } from './track.js';
 
-const TRAFFIC_MODELS = [
+const TRAFFIC_MODELS_FULL = [
   { id: 'tr_sedan', w: 5 }, { id: 'tr_taxi', w: 3 }, { id: 'tr_cop', w: 1 }, { id: 'tr_van', w: 2 },
   { id: 'tr_pickup', w: 2 }, { id: 'tr_truck', w: 1.2 }, { id: 'tr_bus', w: 0.8 },
   ...Array.from({ length: 10 }, (_, i) => ({ id: 'tr_car' + (i + 1), w: 2 })),
 ];
+// Mobile / medium quality uses a diverse 8-model subset (taxi, police, truck, bus, 4 car styles) -> 60% less VRAM & draw calls
+const TRAFFIC_MODELS_LITE = [
+  { id: 'tr_taxi', w: 3 }, { id: 'tr_cop', w: 1 }, { id: 'tr_truck', w: 1.4 }, { id: 'tr_bus', w: 0.9 },
+  { id: 'tr_car1', w: 3 }, { id: 'tr_car2', w: 3 }, { id: 'tr_car3', w: 3 }, { id: 'tr_car4', w: 3 },
+];
 
-// loads every traffic model that exists; returns [{id, parts:[{geo, mat}], len, wid, hgt, w}]
-export async function loadTrafficKinds(night) {
+const trVcolMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 });
+trVcolMat.userData.keep = true;
+
+function avgMatCol(m) {
+  const c = m.color ? m.color.clone() : new THREE.Color(0.5, 0.5, 0.5);
+  if (/glass|window/i.test(m.name || '')) return new THREE.Color(0x10141a);
+  const img = m.map && m.map.image;
+  if (img && img.width) {
+    try {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 4; const g = cv.getContext('2d');
+      g.drawImage(img, 0, 0, 4, 4); const d = g.getImageData(0, 0, 4, 4).data; let r = 0, gg = 0, b = 0;
+      for (let i = 0; i < 64; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; }
+      c.multiply(new THREE.Color().setRGB(r / 4080, gg / 4080, b / 4080, THREE.SRGBColorSpace));
+    } catch {}
+  }
+  return c;
+}
+
+// loads traffic models; returns [{id, parts:[{geo, mat}], len, wid, hgt, w}]
+export async function loadTrafficKinds(night, qLevel = 2) {
+  const models = qLevel <= 1 ? TRAFFIC_MODELS_LITE : TRAFFIC_MODELS_FULL;
   const out = [];
-  for (const m of TRAFFIC_MODELS) {
+  for (const m of models) {
     let g; try { g = await loadGLTF(`assets/p2/${m.id}.glb`); } catch { continue; }
-    const parts = []; const box = new THREE.Box3().setFromObject(g.scene);
+    const raw = []; const box = new THREE.Box3().setFromObject(g.scene);
     g.scene.updateMatrixWorld(true);
     g.scene.traverse((o) => {
       if (!o.isMesh) return;
-      const geo = o.geometry.clone(); geo.applyMatrix4(o.matrixWorld);
       let mat = o.material;
       if (night && /light|lamp|glass_front/i.test(mat.name)) { mat = mat.clone(); mat.emissive = new THREE.Color(0xfff0d0); mat.emissiveIntensity = 1.2; }
-      parts.push({ geo, mat });
+      const tris = (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
+      raw.push({ geo: o.geometry, wm: o.matrixWorld.clone(), mat, tris });
     });
+    const parts = [];
+    if (qLevel <= 1 && raw.length > 2) {
+      // Keep the single largest textured mesh (car body / decals) + bake all trim/wheels/glass into 1 vertex-color mesh
+      let mainMat = null, bestT = -1;
+      const byTexMat = new Map();
+      for (const r of raw) {
+        if (r.mat.map) byTexMat.set(r.mat, (byTexMat.get(r.mat) || 0) + r.tris);
+      }
+      for (const [mt, t] of byTexMat) if (t > bestT) { bestT = t; mainMat = mt; }
+      const mainGs = [], restGs = [];
+      for (const r of raw) {
+        if (r.mat === mainMat) mainGs.push(normGeo(r.geo, r.wm, { needUv: true }));
+        else restGs.push(normGeo(r.geo, r.wm, { needUv: false, color: avgMatCol(r.mat) }));
+      }
+      if (mainGs.length) {
+        const mg = mainGs.length > 1 ? mergeGeometries(mainGs, false) : mainGs[0];
+        if (mainGs.length > 1) mainGs.forEach((x) => x.dispose());
+        if (mg) parts.push({ geo: mg, mat: mainMat });
+      }
+      if (restGs.length) {
+        const rg = restGs.length > 1 ? mergeGeometries(restGs, false) : restGs[0];
+        if (restGs.length > 1) restGs.forEach((x) => x.dispose());
+        if (rg) parts.push({ geo: rg, mat: trVcolMat });
+      }
+    } else {
+      // Merge parts that share a material
+      const byM = new Map();
+      for (const r of raw) { if (!byM.has(r.mat)) byM.set(r.mat, []); byM.get(r.mat).push(r); }
+      for (const [mat, list] of byM) {
+        const needUv = !!(mat.map || mat.emissiveMap);
+        const gs = list.map((r) => normGeo(r.geo, r.wm, { needUv }));
+        const mg = gs.length > 1 ? mergeGeometries(gs, false) : gs[0];
+        if (gs.length > 1) gs.forEach((x) => x.dispose());
+        if (mg) parts.push({ geo: mg, mat });
+      }
+    }
     const s = box.getSize(new THREE.Vector3());
     out.push({ id: m.id, parts, len: s.z, wid: s.x, hgt: s.y, w: m.w });
   }
@@ -32,7 +94,8 @@ export async function loadTrafficKinds(night) {
 const glowTex = (() => {
   const cv = document.createElement('canvas'); cv.width = cv.height = 32; const g = cv.getContext('2d');
   const gr = g.createRadialGradient(16, 16, 0, 16, 16, 16); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.3, 'rgba(255,255,255,.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = gr; g.fillRect(0, 0, 32, 32); return new THREE.CanvasTexture(cv);
+  g.fillStyle = gr; g.fillRect(0, 0, 32, 32);
+  const t = new THREE.CanvasTexture(cv); t.userData.keep = true; return t;
 })();
 
 // Path interface used by Traffic:  path.sample(s, lat, out) -> {x,y,z,yaw};  path.length;  lanes: [{lat, dir}]
@@ -50,8 +113,8 @@ export class TrackPath {
 
 export class Traffic {
   // lanes: [{lat, dir:+1|-1, vmin, vmax}], count per lane
-  constructor(scene, kinds, path, lanes, { perLane = 6, seed = 7, night = false, keepClear = null } = {}) {
-    this.path = path; this.lanes = lanes; this.kinds = kinds; this.night = night;
+  constructor(scene, kinds, path, lanes, { perLane = 6, seed = 7, night = false, keepClear = null, cullRange = 300 } = {}) {
+    this.path = path; this.lanes = lanes; this.kinds = kinds; this.night = night; this.cullRange = cullRange;
     this.multi = lanes.some((l) => l.path && l.path !== path);
     let s = seed >>> 0; const R = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
     this.R = R;
@@ -85,6 +148,7 @@ export class Traffic {
     this.tail.frustumCulled = this.head.frustumCulled = false;
     this.group.add(this.tail); if (night) this.group.add(this.head);
     this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._p = new THREE.Vector3(); this._sc = new THREE.Vector3(1, 1, 1); this._o = {};
+    this._up = new THREE.Vector3(0, 1, 0); this._fq = new THREE.Quaternion(); this._e = new THREE.Euler();
     this.update(0, []);
   }
 
@@ -104,7 +168,7 @@ export class Traffic {
     for (const b of this._bodies || []) if (b.veh.impact > 2 && b.traffic.hit <= 0) { const c = b.traffic; c.hit = 4; c.v *= 0.3; c.spin = (this.R() - 0.5) * 2.5; }
   }
 
-  update(dt, raceCars) {
+  update(dt, raceCars, camPos = null, camFwd = null) {
     const cars = this.cars, o = this._o;
     // sort per lane by s for following logic
     const lanes = this.lanes.map(() => []);
@@ -146,6 +210,7 @@ export class Traffic {
         }
       }
     }
+    const maxR2 = this.cullRange * this.cullRange;
     for (const c of cars) {
       const L = c.path.length;
       c.s = (c.s + c.v * c.dir * dt + L) % L;
@@ -154,28 +219,47 @@ export class Traffic {
       c.x = o.x; c.y = o.y; c.z = o.z;
       if (c.hit > 0) c.spinYaw += c.spin * dt * Math.min(1, c.hit / 2); else c.spinYaw *= 0.98;
       c.yaw = o.yaw + (c.dir < 0 ? Math.PI : 0) + c.spinYaw + (c.tlat - c.lat) * -0.05 * c.dir;
+      if (camPos) {
+        const dx = c.x - camPos.x, dz = c.z - camPos.z, d2 = dx * dx + dz * dz;
+        c.vis = d2 < maxR2 && (!camFwd || d2 < 35 * 35 || dx * camFwd.x + dz * camFwd.z > -25);
+      } else c.vis = true;
     }
-    // write instances
-    const m = this._m, q = this._q, p = this._p, up = new THREE.Vector3(0, 1, 0);
+    // write only visible instances (distance + behind-camera culled!)
+    const m = this._m, q = this._q, p = this._p, up = this._up;
+    this._sc.setScalar(1);
     for (const { list, ims } of this.byKind.values()) {
-      list.forEach((c, k) => { q.setFromAxisAngle(up, c.yaw); m.compose(p.set(c.x, c.y, c.z), q, this._sc); for (const im of ims) im.setMatrixAt(k, m); });
-      for (const im of ims) im.instanceMatrix.needsUpdate = true;
+      let k = 0;
+      for (const c of list) {
+        if (!c.vis) continue;
+        q.setFromAxisAngle(up, c.yaw); m.compose(p.set(c.x, c.y, c.z), q, this._sc);
+        for (const im of ims) im.setMatrixAt(k, m);
+        k++;
+      }
+      for (const im of ims) { im.count = k; im.visible = k > 0; if (k > 0) im.instanceMatrix.needsUpdate = true; }
     }
-    let n = 0; const fq = new THREE.Quaternion(), e = new THREE.Euler();
+    let n = 0; const fq = this._fq, e = this._e;
     for (const c of cars) {
+      if (!c.vis) continue;
       const sy = Math.sin(c.yaw), cy = Math.cos(c.yaw), hl = c.kind.len / 2, hw = c.kind.wid * 0.36, h = Math.min(0.85, c.kind.hgt * 0.5);
       const brake = c.v < c.vDes * 0.8 ? 2.2 : 1;
       for (const sd of [-1, 1]) {
         e.set(0, c.yaw + Math.PI, 0); fq.setFromEuler(e);
         m.compose(p.set(c.x - sy * (hl + 0.05) + cy * sd * hw, c.y + h, c.z - cy * (hl + 0.05) - sy * sd * hw), fq, this._sc.setScalar(brake)); this.tail.setMatrixAt(n, m);
-        e.set(0, c.yaw, 0); fq.setFromEuler(e);
-        m.compose(p.set(c.x + sy * (hl + 0.05) + cy * sd * hw, c.y + h * 0.85, c.z + cy * (hl + 0.05) - sy * sd * hw), fq, this._sc.setScalar(1.6)); this.head.setMatrixAt(n, m);
+        if (this.night) {
+          e.set(0, c.yaw, 0); fq.setFromEuler(e);
+          m.compose(p.set(c.x + sy * (hl + 0.05) + cy * sd * hw, c.y + h * 0.85, c.z + cy * (hl + 0.05) - sy * sd * hw), fq, this._sc.setScalar(1.6)); this.head.setMatrixAt(n, m);
+        }
         n++;
       }
     }
     this._sc.setScalar(1);
-    this.tail.instanceMatrix.needsUpdate = true; this.head.instanceMatrix.needsUpdate = true;
+    this.tail.count = n; this.tail.visible = n > 0; if (n > 0) this.tail.instanceMatrix.needsUpdate = true;
+    if (this.night) { this.head.count = n; this.head.visible = n > 0; if (n > 0) this.head.instanceMatrix.needsUpdate = true; }
   }
 
-  dispose() { this.group.parent?.remove(this.group); }
+  dispose() {
+    this.group.parent?.remove(this.group);
+    for (const k of this.kinds) for (const p of k.parts) p.geo.dispose();
+    this.tail.geometry.dispose(); this.tail.material.dispose(); this.head.material.dispose();
+  }
 }

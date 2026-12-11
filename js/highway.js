@@ -174,7 +174,7 @@ export async function buildHighway(track, group, Q, L, onProgress) {
   onProgress('Город');
   await placeCity(group, Q, night, {
     R, clearOf: (x, z, r) => { if (inWater(x, z)) return false; const q = track.query(x, z, -1, {}); return q.d < -hw - 6 - r || q.d > oc + oh + 6 + r; },
-    area: track.bounds, pad: 380, counts: [[70, 110, 170], [90, 150, 230], [70, 120, 200]][Q.level], cull: track.cullables,
+    area: track.bounds, pad: 380, counts: [[45, 70, 100], [55, 90, 140], [70, 120, 200]][Q.level], cull: track.cullables,
     sets: [BUILDINGS_TALL, BUILDINGS_MID, BUILDINGS_LOW],
   });
 

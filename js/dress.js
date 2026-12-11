@@ -87,7 +87,7 @@ export async function dressTrack(track, group, Q, R, night) {
     // sidewalk loops on both sides of the circuit
     const loops = [];
     for (const side of [-1, 1]) { const l = []; for (let i = 0; i < N; i += 6) { const p = track.pointAt(i, side * (hw + sw * 0.55)); l.push([p.x, p.z]); } loops.push(l); }
-    await addPedestrians(track, loops, [14, 26, 44][lvl], { seed: 7 });
+    await addPedestrians(track, loops, [12, 20, 40][lvl], { seed: 7 });
     // street stalls & furniture on the sidewalk, away from junctions
     const furn = [['p_foodcart'], ['p_banhmi'], ['l_cityitems', 0], ['l_cityitems', 11], ['l_cityitems', 8], ['p_phone'], ['l_cityitems', 12], ['l_cityitems', 15], ['p_props2', 9], ['l_bench']];
     const pig = []; let f = 0;
@@ -96,7 +96,7 @@ export async function dressTrack(track, group, Q, R, night) {
       const [name, piece] = furn[f++ % furn.length]; add(name, p.x, p.z, yawAt(i) + (side > 0 ? -Math.PI / 2 : Math.PI / 2), 1, piece, 0.16);
       if (f % 7 === 0) pig.push([p.x, p.z]);
     }
-    await addPigeons(track, pig.slice(0, [3, 6, 10][lvl]), [3, 4, 5][lvl]);
+    await addPigeons(track, pig.slice(0, [2, 3, 10][lvl]), [2, 3, 5][lvl]);
     await addHelicopter(track, track.px[0], track.pz[0], 300, 120);
   }
 
