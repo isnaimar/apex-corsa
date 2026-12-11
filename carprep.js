@@ -94,14 +94,32 @@ export function prepareCar(scene, cfg, log = () => {}) {
   let wheelR = 0.33;
   if (ok) {
     const radii = [];
+    // the tyre: the biggest round piece, but never a round body panel (wheel arch, wing end plate: R8 rear)
+    const tireScore = (it) => {
+      const nm = (it.mat.name || '') + ' ' + it.name;
+      const round = Math.abs(it.sz.z - it.sz.y) < it.sz.y * 0.08 ? 1 : 0.6;
+      return it.sz.y * round * (/paint|body|chassis|fender|arch/i.test(nm) ? 0.1 : 1);
+    };
     for (const k of Object.keys(corners)) {
-      const tire = corners[k].reduce((a, b) => (b.sz.y > a.sz.y ? b : a));
+      const tire = corners[k].reduce((a, b) => (tireScore(b) > tireScore(a) ? b : a));
       hubs[k] = tire.c.clone(); radii.push(tire.sz.y / 2);
+      // only parts centred on this hub spin with it; anything else round-ish nearby stays on the body
+      const R = tire.sz.y / 2;
+      for (const it of corners[k]) {
+        if (it === tire) continue;
+        const nm = (it.mat.name || '') + ' ' + it.name;
+        if (Math.hypot(it.c.y - tire.c.y, it.c.z - tire.c.z) > R * 0.2 || Math.abs(it.c.x - tire.c.x) > W * 0.2 || it.sz.y > tire.sz.y * 1.05 || (/paint|body|chassis|fender|arch/i.test(nm) && Math.abs(it.sz.z - it.sz.y) > it.sz.y * 0.06)) {
+          delete it.wheel; log(`not part of wheel ${k}: ${it.mat.name} d=${Math.hypot(it.c.y - tire.c.y, it.c.z - tire.c.z).toFixed(3)} sz=${it.sz.toArray().map((v) => v.toFixed(2))}`);
+        }
+      }
+      corners[k] = corners[k].filter((it) => it.wheel);
+      // steering pivot across the middle of the whole wheel (the tyre piece may be a thin inner disc)
+      const ub = new THREE.Box3(); for (const it of corners[k]) ub.union(it.g.boundingBox);
+      hubs[k].x = (ub.min.x + ub.max.x) / 2;
     }
     wheelR = radii.reduce((a, b) => a + b) / 4;
-    // flatten hubs symmetric
-    const zf = (hubs.FL.z + hubs.FR.z) / 2, zr = (hubs.RL.z + hubs.RR.z) / 2, tx = (Math.abs(hubs.FL.x) + Math.abs(hubs.FR.x) + Math.abs(hubs.RL.x) + Math.abs(hubs.RR.x)) / 4;
-    hubs.FL.set(tx, wheelR, zf); hubs.FR.set(-tx, wheelR, zf); hubs.RL.set(tx, wheelR, zr); hubs.RR.set(-tx, wheelR, zr);
+    // each pivot stays exactly at its own tyre's centre: an averaged ("symmetric") pivot makes the wheel wobble
+    // around it when it spins
   } else {
     log('wheel detection failed: ' + Object.entries(corners).map(([k, v]) => k + v.length).join(' '));
     items.forEach((it) => delete it.wheel);
@@ -114,7 +132,7 @@ export function prepareCar(scene, cfg, log = () => {}) {
   const midZ = (hubs.FL.z + hubs.RL.z) / 2;
   const shift = new THREE.Matrix4().makeTranslation(0, -minWheelY, -midZ);
   items.forEach((it) => { it.g.applyMatrix4(shift); it.g.computeBoundingBox(); });
-  for (const k in hubs) { hubs[k].y = wheelR; hubs[k].z -= midZ; }
+  for (const k in hubs) { hubs[k].y = ok ? hubs[k].y - minWheelY : wheelR; hubs[k].z -= midZ; }
 
   // ---- materials ----
   const matInfo = new Map();
@@ -149,7 +167,8 @@ export function prepareCar(scene, cfg, log = () => {}) {
     const mt = it.mat;
     if (mt !== unifiedPaint && (mt.transparent || /glass|window|windshield|vidro/i.test(mt.name)) && mt.opacity < 0.99 || /glass|window|windshield/i.test(mt.name)) {
       mt.transparent = true; mt.opacity = Math.min(mt.opacity, 0.45); mt.depthWrite = false; mt.roughness = 0.05; mt.metalness = 0.2;
-      mt.name = 'GLASS_' + mt.name;
+      if (mt.transmission) { mt.transmission = 0; mt.thickness = 0; } // transmission re-renders the whole scene every frame
+      if (!mt.name.startsWith('GLASS_')) mt.name = 'GLASS_' + mt.name;
     }
   }
 

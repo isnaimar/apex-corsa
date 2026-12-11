@@ -37,6 +37,8 @@ export async function loadCarTemplate(spec) {
     const g = await loadGLTF(`assets/cars/${spec.id}.glb`);
     const scene = g.scene;
     let root = scene.getObjectByName('car') || scene;
+    // light stand-in baked by tools/rebuild.html: casts the shadow and draws bots far away (see Car)
+    const lodSrc = takeBakedLOD(root);
     const box = new THREE.Box3().setFromObject(root), size = box.getSize(new THREE.Vector3());
     const wheels = {};
     for (const k of ['FL', 'FR', 'RL', 'RR']) { const w = root.getObjectByName('wheel_' + k); if (w) wheels[k] = w; }
@@ -46,11 +48,13 @@ export async function loadCarTemplate(spec) {
       if (!m.isMesh) return;
       m.castShadow = true; m.receiveShadow = false;
       const mt = m.material;
+      // transmissive materials make three.js render the whole scene a second time each frame (transmission pass)
+      if (mt.transmission > 0) { mt.transmission = 0; mt.transparent = true; mt.opacity = Math.min(mt.opacity, 0.45); mt.depthWrite = false; }
       if (mt.name.startsWith('GLASS')) { mt.transparent = true; mt.depthWrite = false; mt.envMapIntensity = 1.5; }
       if (mt.name === 'PAINT') { mt.envMapIntensity = 1.2; }
     });
     // LOD is built lazily only when non-player cars need it (saves ~50% geometry RAM in garage/solo/city/traffic)
-    return { root, dims, lod: null };
+    return { root, dims, lod: lodSrc };
   })();
   templates.set(spec.id, p); trimTemplates();
   p.catch(() => templates.delete(spec.id)); // a failed download can be retried
@@ -59,6 +63,24 @@ export async function loadCarTemplate(spec) {
 
 // ---- distance LOD: whole car collapsed to paint + one vertex-coloured mesh (+1 per wheel)
 const lodMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 });
+const lodMatDS = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25, side: THREE.DoubleSide });
+// shadow caster that draws nothing on screen (three.js decides shadow casting by the main camera's layers,
+// so the stand-in must stay on the default layer)
+const shadowOnly = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide });
+// Models from tools/rebuild.html carry a 'lod' group (lod_paint, lod_rest) and a 'lod_wheel' mesh per wheel:
+// a 5 cm vertex-clustered copy (~2-10% of the triangles). Taken out of the template here.
+function takeBakedLOD(root) {
+  const g = root.getObjectByName('lod'); if (!g) return null;
+  const geo = (m) => { if (!m) return null; m.updateMatrix(); const x = m.geometry; if (!m.matrix.equals(new THREE.Matrix4())) x.applyMatrix4(m.matrix); return x; };
+  const out = { paint: geo(g.getObjectByName('lod_paint')), rest: geo(g.getObjectByName('lod_rest')), wheels: {}, baked: true };
+  g.parent.remove(g);
+  for (const k of ['FL', 'FR', 'RL', 'RR']) {
+    // GLTFLoader makes names unique: lod_wheel, lod_wheel_1, ...
+    const w = root.getObjectByName('wheel_' + k); let m = null; if (w) w.traverse((o) => { if (!m && o.isMesh && o.name.startsWith('lod_wheel')) m = o; });
+    if (m) { out.wheels['wheel_' + k] = geo(m); m.parent.remove(m); }
+  }
+  return out;
+}
 const avgColor = new WeakMap();
 function matColor(mt) {
   const c = mt.color ? mt.color.clone() : new THREE.Color(1, 1, 1);
@@ -144,7 +166,7 @@ export class Car {
         else { pm = m.material.clone(); pm.color.set(this.color); }
         m.material = pm; this.paintMats.push(pm);
       }
-      m.castShadow = !lowQ || this.isPlayer;
+      m.castShadow = (!lowQ || this.isPlayer) && !(tpl.lod && tpl.lod.baked); // baked models: the stand-in casts it
       if (this.ghost) { m.material = m.material.clone(); m.material.transparent = true; m.material.opacity = 0.35; m.material.depthWrite = false; m.castShadow = false; }
     });
     // distance LOD meshes (built lazily only for non-player cars, hidden until far away)
@@ -154,11 +176,23 @@ export class Car {
       if (!tpl.lod) tpl.lod = buildLOD(tpl.root);
       this.body.traverse((m) => { if (m.isMesh) this.detail.push(m); });
       const add = (parent, geo, mat) => { if (!geo) return; const m = new THREE.Mesh(geo, mat); m.visible = false; parent.add(m); this.lodMeshes.push(m); };
-      add(this.body, tpl.lod.rest, lodMat);
-      add(this.body, tpl.lod.paint, this.paintMats[0] || lodMat);
-      for (const k in this.wheels) {
-        add(this.wheels[k], tpl.lod.wheels['wheel_' + k], lodMat);
+      const baked = !!tpl.lod.baked;
+      let lodPaint = this.paintMats[0] || lodMat;
+      if (baked && this.paintMats[0]) { // clustered stand-in: thin panels may face either way, so no back-face culling
+        lodPaint = new THREE.MeshStandardMaterial({ name: 'PAINT', color: this.color, metalness: 0.5, roughness: 0.3, envMapIntensity: 1.3, side: THREE.DoubleSide });
+        this.paintMats.push(lodPaint); this._ownedMats.push(lodPaint);
       }
+      add(this.body, tpl.lod.rest, baked ? lodMatDS : lodMat);
+      add(this.body, tpl.lod.paint, lodPaint);
+      for (const k in this.wheels) {
+        add(this.wheels[k], tpl.lod.wheels['wheel_' + k], baked ? lodMatDS : lodMat);
+      }
+    }
+    // shadow: cast by the light stand-in (a few % of the triangles) instead of the full model
+    if (tpl.lod && tpl.lod.baked && !this.ghost && (!lowQ || this.isPlayer)) {
+      const sh = (parent, geo) => { if (!geo) return; const m = new THREE.Mesh(geo, shadowOnly); m.castShadow = true; m.renderOrder = -1; parent.add(m); };
+      sh(this.body, tpl.lod.rest); sh(this.body, tpl.lod.paint);
+      for (const k in this.wheels) sh(this.wheels[k], tpl.lod.wheels['wheel_' + k]);
     }
     if (this.ghost) this.body.traverse((m) => { if (m.isMesh) this._ownedMats.push(m.material); });
     // contact shadow blob (cheap, always on)
@@ -224,7 +258,7 @@ export class Car {
   }
 
   // progress & laps. returns 'lap' when a lap is completed
-  updateProgress(time) {
+  updateProgress(time, dt = 1 / 60) {
     const tr = this.track, q = this.veh.q, L = tr.length;
     const s = q.s;
     let ev = null;
@@ -244,7 +278,7 @@ export class Car {
     this.progress = (this.lap - 1) * L + s;
     // wrong way
     const fx = Math.sin(this.veh.yaw), fz = Math.cos(this.veh.yaw);
-    if (fx * q.tx + fz * q.tz < -0.4 && Math.abs(this.veh.u) > 4) this.wrongWay += 1 / 60; else this.wrongWay = 0;
+    if (fx * q.tx + fz * q.tz < -0.4 && Math.abs(this.veh.u) > 4) this.wrongWay += dt; else this.wrongWay = 0;
     return ev;
   }
 
@@ -263,8 +297,8 @@ export class Car {
       lift = 0.18 * v.bounceAmp * Math.abs(Math.sin(Math.PI * v.bounceT / 0.7));
       rock = 0.014 * v.bounceAmp * Math.sin(Math.PI * v.bounceT / 0.7 * 2);
     }
-    this.body.position.y = lift;
-    this.body.rotation.set(-Math.atan(grade) * relYaw + v.pitch + rock, 0, v.roll, 'YXZ');
+    this.body.position.y = lift + (v.vibY || 0);
+    this.body.rotation.set(-Math.atan(grade) * relYaw + v.pitch + rock + (v.vibP || 0), 0, v.roll + (v.vibR || 0), 'YXZ');
     for (const k in this.wheels) {
       const w = this.wheels[k];
       if (w.userData.y0 == null) w.userData.y0 = w.position.y;

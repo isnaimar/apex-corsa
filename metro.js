@@ -88,8 +88,11 @@ export class Colliders {
         const k = i * 7919 + j; if (!this.grid.has(k)) this.grid.set(k, []); this.grid.get(k).push(o);
       }
     };
-    for (const r of this.rects) put(r, r[0], r[1], r[2], r[3]);
-    for (const c of this.circles) put(c, c[0] - c[2], c[1] - c[2], c[0] + c[2], c[1] + c[2]);
+    // resolve() only reads the cell under a car's circle centre, so every solid is also registered in the cells within
+    // the car's reach (1 m radius): otherwise a car brushing a wall just across a cell border clipped straight through it
+    const M = 1.5;
+    for (const r of this.rects) put(r, r[0] - M, r[1] - M, r[2] + M, r[3] + M);
+    for (const c of this.circles) put(c, c[0] - c[2] - M, c[1] - c[2] - M, c[0] + c[2] + M, c[1] + c[2] + M);
   }
   // push the car (two circles along its length) out of solids; returns impact speed
   resolve(v) {
@@ -138,7 +141,10 @@ export function metroColliders() {
   for (const [z0, z1] of [[-M.EDGE - 40, M.BRIDGES[0] - M.HALF - 1], [M.BRIDGES[0] + M.HALF + 1, M.BRIDGES[1] - M.HALF - 1], [M.BRIDGES[1] + M.HALF + 1, M.EDGE + 40]])
     C.addRect(M.RIVER[0], z0, M.RIVER[1], z1);
   // bridge railings
-  for (const z of M.BRIDGES) { C.addRect(M.RIVER[0] - 2, z - M.HALF - 1.6, M.RIVER[1] + 2, z - M.HALF - 0.8); C.addRect(M.RIVER[0] - 2, z + M.HALF + 0.8, M.RIVER[1] + 2, z + M.HALF + 1.6); }
+  for (const z of M.BRIDGES) {
+    C.addRect(M.RIVER[0] - 2, z - M.HALF - 1.6, M.RIVER[1] + 2, z - M.HALF - 0.8); C.addRect(M.RIVER[0] - 2, z + M.HALF + 0.8, M.RIVER[1] + 2, z + M.HALF + 1.6);
+    for (const ex of [M.RIVER[0] - 4.2, M.RIVER[1] + 4.2]) for (const sd of [-1, 1]) C.addRect(ex - 1.2, z + sd * (M.HALF + 2.1) - 1.2, ex + 1.2, z + sd * (M.HALF + 2.1) + 1.2); // stone portals
+  }
   // island edge
   const E = M.EDGE, T = 60;
   C.addRect(-E - T, -E - T, E + T, -E); C.addRect(-E - T, E, E + T, E + T); C.addRect(-E - T, -E, -E, E); C.addRect(E, -E, E + T, E);
@@ -204,20 +210,54 @@ export async function buildMetro(track, group, Q, L, onProgress) {
     for (const x of M.RIVER) { const w = new THREE.BoxGeometry(1.2, 3, M.EDGE * 2); w.translate(x, -0.9, 0); walls.push(w); }
     const edge = []; for (const [w, d, x, z] of [[M.EDGE * 2 + 2, 1.2, 0, -M.EDGE], [M.EDGE * 2 + 2, 1.2, 0, M.EDGE], [1.2, M.EDGE * 2, -M.EDGE, 0], [1.2, M.EDGE * 2, M.EDGE, 0]]) { const b = new THREE.BoxGeometry(w, 3.2, d); b.translate(x, -0.9, z); edge.push(b); }
     group.add(new THREE.Mesh(mergeGeometries([...walls, ...edge]), concrete));
-    // bridges: deck + arches + railings
-    const deckG = [], archG = [], railG = [];
+    // bridges: tied steel arch over the river — smooth tube arches with a slight inward lean, braced at the crown,
+    // thin hangers down to the deck edge girders, open railings, stone portals at both ends
+    const deckG = [], archG = [], railG = [], stoneG = [];
+    const span = M.RIVER[1] - M.RIVER[0], cx = (M.RIVER[0] + M.RIVER[1]) / 2, len = span + 8, rise = 17;
+    const zEdge = M.HALF + 1.2;                         // railing line (matches the railing colliders)
     for (const z of M.BRIDGES) {
-      const len = M.RIVER[1] - M.RIVER[0] + 8, cx = (M.RIVER[0] + M.RIVER[1]) / 2;
-      const d = new THREE.BoxGeometry(len, 1.4, M.HALF * 2 + 3); d.translate(cx, -0.69, z); deckG.push(d);
+      const d = new THREE.BoxGeometry(len, 1.4, M.HALF * 2 + 3.2); d.translate(cx, -0.69, z); deckG.push(d);
       for (const side of [-1, 1]) {
-        const rz = z + side * (M.HALF + 1.2);
-        const rail = new THREE.BoxGeometry(len, 1.1, 0.35); rail.translate(cx, 0.75, rz); railG.push(rail);
-        for (let k = 0; k <= 12; k++) { const t = k / 12, x = M.RIVER[0] - 2 + t * (len - 4), y = 0.4 + Math.sin(t * Math.PI) * 14; const a = new THREE.BoxGeometry(len / 12 + 0.6, 0.8, 0.8); a.rotateZ(Math.cos(t * Math.PI) * -0.9); a.translate(x, y, rz); archG.push(a); if (k % 2 === 0 && k && k < 12) { const h = new THREE.BoxGeometry(0.18, y, 0.18); h.translate(x, y / 2 + 0.4, rz); archG.push(h); } }
+        // edge girder under the arch feet
+        const gd = new THREE.BoxGeometry(len - 2, 0.9, 0.7); gd.translate(cx, 0.1, z + side * (zEdge + 0.75)); archG.push(gd);
+        // arch: from bank to bank, leaning 1.6 m inward at the crown
+        const pts = [];
+        for (let k = 0; k <= 24; k++) {
+          const t = k / 24, x = M.RIVER[0] - 1 + t * (span + 2), s = Math.sin(t * Math.PI);
+          pts.push(new THREE.Vector3(x, 0.4 + s * rise, z + side * (zEdge + 0.75 - s * 1.6)));
+        }
+        const curve = new THREE.CatmullRomCurve3(pts);
+        archG.push(new THREE.TubeGeometry(curve, 40, 0.6, 8, false));
+        // hangers every ~7.5 m (thin, slightly converging with the arch)
+        for (let k = 2; k <= 22; k += 2) {
+          const p = curve.getPoint(k / 24), hb = new THREE.Vector3(p.x, 0.5, z + side * (zEdge + 0.75));
+          const dir = p.clone().sub(hb), h = dir.length(); if (h < 1.5) continue;
+          const c = new THREE.CylinderGeometry(0.07, 0.07, h, 5);
+          c.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
+          c.translate((hb.x + p.x) / 2, (hb.y + p.y) / 2, (hb.z + p.z) / 2); archG.push(c);
+        }
+        // open railing: top + mid rail on posts every 2.5 m
+        for (const y of [1.1, 0.6]) { const r = new THREE.BoxGeometry(len - 2, 0.09, 0.09); r.translate(cx, y, z + side * zEdge); railG.push(r); }
+        for (let x = M.RIVER[0] - 3; x <= M.RIVER[1] + 3; x += 2.5) { const p = new THREE.BoxGeometry(0.1, 1.15, 0.1); p.translate(x, 0.58, z + side * zEdge); railG.push(p); }
+        // stone portals at the four corners
+        for (const ex of [M.RIVER[0] - 4.2, M.RIVER[1] + 4.2]) {
+          const b = new THREE.BoxGeometry(2.4, 3.2, 2.4); b.translate(ex, 1.6, z + side * (zEdge + 0.9)); stoneG.push(b);
+          const cap = new THREE.BoxGeometry(2.9, 0.4, 2.9); cap.translate(ex, 3.4, z + side * (zEdge + 0.9)); stoneG.push(cap);
+        }
+      }
+      // cross braces between the two arches near the crown (well above traffic)
+      for (const t of [0.32, 0.41, 0.5, 0.59, 0.68]) {
+        const s = Math.sin(t * Math.PI), y = 0.4 + s * rise, w = 2 * (zEdge + 0.75 - s * 1.6);
+        const b = new THREE.BoxGeometry(0.45, 0.45, w); b.translate(M.RIVER[0] - 1 + t * (span + 2), y, z); archG.push(b);
       }
     }
     group.add(new THREE.Mesh(mergeGeometries(deckG), concrete));
-    const steel = new THREE.MeshStandardMaterial({ color: 0x9fb3c4, metalness: 0.7, roughness: 0.35 });
-    group.add(Object.assign(new THREE.Mesh(mergeGeometries([...archG, ...railG]), steel), { castShadow: Q.level >= 1 }));
+    group.add(new THREE.Mesh(mergeGeometries(stoneG), concrete));
+    const steel = new THREE.MeshStandardMaterial({ color: 0xe9edf1, metalness: 0.45, roughness: 0.38 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x3a4048, metalness: 0.6, roughness: 0.45 });
+    const ng = (gs) => mergeGeometries(gs.map((g) => (g.index ? g.toNonIndexed() : g)));
+    group.add(Object.assign(new THREE.Mesh(ng(archG), steel), { castShadow: Q.level >= 1 }));
+    group.add(new THREE.Mesh(ng(railG), railMat));
   }
 
   // park
@@ -235,6 +275,13 @@ export async function buildMetro(track, group, Q, L, onProgress) {
     for (const [w2, d2] of [[w, 5], [5, d]]) { const p = new THREE.PlaneGeometry(w2, d2); p.rotateX(-Math.PI / 2); p.translate(pcx + (w2 === 5 ? 40 : 0), 0.045, pcz + (d2 === 5 ? -40 : 0)); uvWorld(p, 4); pg.push(p); }
     pg.push(ellipseRing(pcx + 40, pcz - 40, 22, 22, 4, 0.046));
     group.add(Object.assign(new THREE.Mesh(mergeGeometries(pg), pathMat), { receiveShadow: true }));
+    // the old east-bank suburb (lone houses) is now open green: one lawn mesh for all its blocks
+    const sg = [];
+    for (const [x0, z0, x1, z1, kind] of blocks) {
+      if (kind !== 'suburb') continue;
+      const o = M.HALF + M.SIDEWALK, b = new THREE.PlaneGeometry(x1 - x0 - 2 * o, z1 - z0 - 2 * o); b.rotateX(-Math.PI / 2); b.translate((x0 + x1) / 2, 0.03, (z0 + z1) / 2); uvWorld(b, 4); sg.push(b);
+    }
+    if (sg.length) group.add(Object.assign(new THREE.Mesh(mergeGeometries(sg), lawn), { receiveShadow: true }));
   }
 
   // trees: sidewalks + park + suburbs
@@ -258,6 +305,11 @@ export async function buildMetro(track, group, Q, L, onProgress) {
     if (Math.abs(x - pcx - 40) < 6 || Math.abs(z - pcz + 40) < 6 || Math.hypot(x - pcx - 40, z - pcz + 40) < 30) continue; // paths + fountain
     treePos.push({ x, y: 0, z, s: 0.8 + R() * 0.5, v: Math.floor(R() * tlist.length) });
   }
+  // a few loose trees on the green east-bank blocks
+  for (const [x0, z0, x1, z1, kind] of blocks) {
+    if (kind !== 'suburb') continue;
+    for (let k = 0; k < [4, 6, 9][Q.level]; k++) treePos.push({ x: x0 + 24 + R() * (x1 - x0 - 48), y: 0, z: z0 + 24 + R() * (z1 - z0 - 48), s: 0.8 + R() * 0.5, v: Math.floor(R() * tlist.length) });
+  }
   if (tlist.length) await scatterVeg(group, Q, tlist, treePos, Q.level >= 2);
   track.treePos = treePos;
   if (track.colliders) for (const t of treePos) track.colliders.addCircle(t.x, t.z, 0.35); // trunks
@@ -276,7 +328,7 @@ export async function buildMetro(track, group, Q, L, onProgress) {
   };
   const lots = []; // open corners → plazas / cafes
   for (const [x0, z0, x1, z1, kind] of blocks) {
-    if (kind === 'park') continue;
+    if (kind === 'park' || kind === 'suburb') continue; // suburb = open green now (see the park section)
     const set = sets[kind]; if (!set || !set.length) continue;
     const inset = M.HALF + M.SIDEWALK + 1;
     const bx0 = x0 + inset, bz0 = z0 + inset, bx1 = x1 - inset, bz1 = z1 - inset;
@@ -433,16 +485,12 @@ async function dressMetro(track, group, Q, night, R, segs, blocks, matFor) {
   { const g = new THREE.CylinderGeometry(10, 12, 6, 8); g.translate(-60, 3, 470); group.add(new THREE.Mesh(g, pbrMaterial('concrete_wall_008', { normal: false }))); add('l_liberty', -60, 470, Math.PI, 0.6, undefined, 6); }
   for (let k = 0; k < 6; k++) add('p_palms', -60 + Math.cos(k) * 16, 470 + Math.sin(k) * 16, k, 1, k % 4);
 
-
-  // --- distant skyline across the bay (no collision), fills the horizon in every direction
-  const sky = [];
-  for (let a = 0; a < 6.28; a += 6.28 / [10, 16, 24][lvl]) { const d = 1100 + R() * 500; sky.push({ x: Math.cos(a) * d, y: -2, z: Math.sin(a) * d, ry: R() * 6.28, s: 1.4 + R() * 0.8 }); }
-  items.set('b_skyline', sky);
+  // (the ring of skyline towers standing in the sea around the island was removed: it floated on the water)
 
   for (const [name, at] of items) {
     const big = /^b_|l_liberty|l_napoleon|p_billboard|l_ferris/.test(name);
     const c0 = cull.length;
-    await placeProps(group, Q, night, [{ name, at }], { cull: name === 'b_skyline' ? null : cull, cast: lvl >= 2 && /l_|p_kiosk|p_tent/.test(name), cell: big ? 260 : 120, matFor: /^b_/.test(name) ? matFor : null });
+    await placeProps(group, Q, night, [{ name, at }], { cull, cast: lvl >= 2 && /l_|p_kiosk|p_tent/.test(name), cell: big ? 260 : 120, matFor: /^b_/.test(name) ? matFor : null });
     const small = /l_cityitems|p_props2|l_bench|p_banhmi|p_foodcart|l_park|p_cones/.test(name);
     for (let i = c0; i < cull.length; i++) cull[i].userData.cullR = big ? undefined : small ? [75, 110, 180][lvl] : [150, 220, 360][lvl];
     const rad = { p_lamp: 0.35, p_parasol_table: 0.75, p_kiosk: 3, p_foodcart: 2, p_banhmi: 1.4, l_fountain2: 1.3, p_palms: 0.45, l_angel: 1.5, p_billboard: 0.8, b_gas_petronas: 0 }[name];

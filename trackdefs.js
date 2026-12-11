@@ -77,5 +77,6 @@ export const LIGHTING = {
   day: { hdri: 'kloofendal_48d_partly_cloudy_puresky', envInt: 1.0, sun: 0xfff1de, sunInt: 3.2, sunDir: [0.45, 0.75, 0.35], fog: 0xb9c9d9, fogDen: 0.0016, exposure: 0.95, night: false },
   sunset: { hdri: 'belfast_sunset_puresky', envInt: 0.9, sun: 0xffb27a, sunInt: 2.6, sunDir: [-0.6, 0.28, 0.5], fog: 0xd8a98a, fogDen: 0.0019, exposure: 0.9, night: false },
   dusk: { hdri: 'qwantani_dusk_2_puresky', envInt: 0.7, sun: 0xffc4a0, sunInt: 1.2, sunDir: [0.5, 0.18, -0.6], fog: 0x6a6f85, fogDen: 0.002, exposure: 1.0, night: false },
+  rain: { hdri: 'kloofendal_48d_partly_cloudy_puresky', envInt: 0.55, sun: 0xcfd8e6, sunInt: 0.9, sunDir: [0.3, 0.75, 0.3], fog: 0x808a96, fogDen: 0.0042, exposure: 0.92, night: false, rain: true },
   night: { hdri: 'moonless_golf', envInt: 0.35, sun: 0x9fb4ff, sunInt: 0.25, sunDir: [0.3, 0.8, 0.2], fog: 0x0b0e18, fogDen: 0.0024, exposure: 1.15, night: true },
 };
