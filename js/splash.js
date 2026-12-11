@@ -1,8 +1,9 @@
-// Boot splash "APEX CORSA 2027": a looping video (assets/video/intro.mp4) with the loading bar and the start button.
+// Boot splash "APEX CORSA 2027": a video (assets/video/intro.mp4) with the loading bar and the start button.
 //
 // The video is made by tools/vidpack.html from the generated clip (assets_src/video/intro_src.mp4):
-// 1280x720 H.264, no audio, ~1 MB, and its last second is cross-faded into the first one, so <video loop>
-// repeats without a jump. Decoding runs on the phone's video hardware: the main thread only moves a bar.
+// 1280x720 H.264, no audio, ~3 MB, 10 s. It plays once (the cars drive in while the game loads), then only its
+// tail from LOOP_FROM (the cars already standing) repeats, so they never jump back into the distance.
+// Decoding runs on the phone's video hardware: the main thread only moves a bar.
 // assets/tex/intro_poster.jpg (the first frame) is shown at once, before the video has arrived.
 // Phones in landscape are wider than 16:9: the frame is pinned to the top, so the crop eats road, never the logo.
 // The previous canvas splash is kept in assets_src/backup_splash_canvas/.
@@ -17,6 +18,7 @@ import { assetURLAsync } from './assets.js';
 
 const VIDEO = 'assets/video/intro.mp4';
 const POSTER = 'assets/tex/intro_poster.jpg';
+const LOOP_FROM = 8.0; // seconds: from here on the cars stand; this tail is what repeats
 
 const CSS = `
 #splash{position:fixed;inset:0;z-index:80;background:#05070b 50% 0%/cover no-repeat;overflow:hidden;opacity:1;transition:opacity .6s ease;touch-action:none;user-select:none;-webkit-user-select:none}
@@ -40,7 +42,7 @@ export function createSplash() {
   const style = document.createElement('style'); style.textContent = CSS;
   document.head.appendChild(style);
   const root = document.createElement('div'); root.id = 'splash';
-  root.innerHTML = '<video muted playsinline loop preload="auto" disablepictureinpicture></video><div class="sp-ui"><div class="sp-row"><span class="sp-st">Загрузка…</span><b class="sp-pc">0%</b></div><div class="sp-bar"><i></i></div><button class="sp-start" type="button">НАЧАТЬ ИГРУ<small>PRESS START</small></button></div>';
+  root.innerHTML = '<video muted playsinline preload="auto" disablepictureinpicture></video><div class="sp-ui"><div class="sp-row"><span class="sp-st">Загрузка…</span><b class="sp-pc">0%</b></div><div class="sp-bar"><i></i></div><button class="sp-start" type="button">НАЧАТЬ ИГРУ<small>PRESS START</small></button></div>';
   document.body.appendChild(root);
   const video = root.querySelector('video');
   const barEl = root.querySelector('.sp-bar i'), pcEl = root.querySelector('.sp-pc'), stEl = root.querySelector('.sp-st');
@@ -50,7 +52,14 @@ export function createSplash() {
   assetURLAsync(POSTER).then((u) => { root.style.backgroundImage = `url("${u}")`; }).catch(() => {});
   const tryPlay = () => { const p = video.play(); if (p) p.catch(() => {}); };
   video.addEventListener('playing', () => video.classList.add('on'), { once: true });
-  assetURLAsync(VIDEO).then((u) => { video.src = u; tryPlay(); }).catch((e) => console.warn('splash: no video, poster only', e));
+  video.addEventListener('ended', () => { video.currentTime = Math.min(LOOP_FROM, video.duration - 0.5); tryPlay(); });
+  // the whole file is fetched into a blob: a blob: URL can always seek (the jump back to LOOP_FROM), while a plain
+  // URL needs HTTP range support all the way down — the offline service-worker cache and simple servers lack it,
+  // and iOS Safari refuses to play video without it
+  let blobURL = '';
+  assetURLAsync(VIDEO).then((u) => fetch(u)).then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); })
+    .then((b) => { if (!alive) return; blobURL = URL.createObjectURL(b.type === 'video/mp4' ? b : new Blob([b], { type: 'video/mp4' })); video.src = blobURL; tryPlay(); })
+    .catch((e) => console.warn('splash: no video, poster only', e));
   // autoplay can be refused (iOS low-power mode, data saver): the first touch starts it
   const kick = () => { if (video.paused && video.src) tryPlay(); };
   addEventListener('pointerdown', kick, true);
@@ -91,6 +100,7 @@ export function createSplash() {
       setTimeout(() => {
         alive = false; cancelAnimationFrame(raf);
         video.pause(); video.removeAttribute('src'); video.load(); // frees the hardware decoder before the game starts
+        if (blobURL) URL.revokeObjectURL(blobURL);
         root.remove(); style.remove();
       }, 650);
     },
