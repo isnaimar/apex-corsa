@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="theme-color" content="#07090d" />
 <title>Apex Corsa</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%2307090d%27/%3E%3Cpath d=%27M10 46 26 14h10L22 46zm20 0 16-32h8L38 46z%27 fill=%27%23ff3b2f%27/%3E%3C/svg%3E" />
 <!--IMPORTMAP-->
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script>
 <!--/IMPORTMAP-->
@@ -111,6 +112,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
 .rpm{height:6px;background:rgba(255,255,255,.12);border-radius:3px;overflow:hidden;margin:6px auto 2px;width:190px}
 .rpm i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2fd27a,#ffd400 70%,#ff2a1a 92%)}
 #center{position:absolute;left:50%;top:26%;transform:translate(-50%,-50%);font-size:clamp(40px,9vw,96px);font-weight:900;font-style:italic;text-shadow:0 4px 30px rgba(0,0,0,.7);letter-spacing:.04em;text-align:center;white-space:nowrap}
+#vig{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .25s linear;background:radial-gradient(ellipse at 50% 55%,rgba(0,0,0,0) 52%,rgba(0,0,0,.28) 78%,rgba(0,0,0,.62) 100%)}
 #center small{display:block;font-size:16px;letter-spacing:.2em;font-style:normal;color:#ddd}
 #toast{position:absolute;left:50%;top:14%;transform:translateX(-50%);background:rgba(8,10,14,.7);padding:8px 16px;border-radius:9px;font-weight:800;letter-spacing:.06em;opacity:0;transition:opacity .25s;white-space:nowrap}
 #toast.show{opacity:1}
@@ -207,7 +209,7 @@ input.tx{width:100%;padding:12px;border-radius:9px;border:1px solid var(--line);
       <div class="lbl">СЛОЖНОСТЬ</div><div class="chips" id="sDiff"><button class="chip" data-v="easy">ЛЕГКО</button><button class="chip on" data-v="medium">СРЕДНЕ</button><button class="chip" data-v="hard">СЛОЖНО</button></div>
     </div>
     <div class="lbl">ВРЕМЯ СУТОК</div>
-    <div class="chips" id="sLight"><button class="chip on" data-v="auto">АВТО</button><button class="chip" data-v="day">ДЕНЬ</button><button class="chip" data-v="sunset">ЗАКАТ</button><button class="chip" data-v="dusk">СУМЕРКИ</button><button class="chip" data-v="night">НОЧЬ</button></div>
+    <div class="chips" id="sLight"><button class="chip on" data-v="auto">АВТО</button><button class="chip" data-v="day">ДЕНЬ</button><button class="chip" data-v="sunset">ЗАКАТ</button><button class="chip" data-v="dusk">СУМЕРКИ</button><button class="chip" data-v="night">НОЧЬ</button><button class="chip" data-v="rain">ДОЖДЬ</button></div>
     <div class="row"><button class="btn" data-act="garage">МАШИНА</button><button class="btn go" id="sGo">СТАРТ</button></div>
   </div>
 </div>
@@ -259,6 +261,7 @@ input.tx{width:100%;padding:12px;border-radius:9px;border:1px solid var(--line);
 </div>
 
 <div id="hud" class="screen">
+  <div id="vig"></div>
   <div class="tl">
     <div class="box" id="hPos"><div class="k">ПОЗИЦИЯ</div><div class="v" id="hPosV">1<small>/1</small></div></div>
     <div class="box" id="hLap"><div class="k">КРУГ</div><div class="v" id="hLapV">1<small>/3</small></div></div>
