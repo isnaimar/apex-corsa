@@ -8,7 +8,7 @@ import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 
 const blobCache = new Map();
 const pending = new Map();
-const MIME = { glb: 'model/gltf-binary', jpg: 'image/jpeg', webp: 'image/webp', png: 'image/png', hdr: 'application/octet-stream', wav: 'audio/wav', mp3: 'audio/mpeg', json: 'application/json' };
+const MIME = { glb: 'model/gltf-binary', jpg: 'image/jpeg', webp: 'image/webp', png: 'image/png', hdr: 'application/octet-stream', wav: 'audio/wav', mp3: 'audio/mpeg', mp4: 'video/mp4', json: 'application/json' };
 
 let tags = null;
 function embedTag(path) {
