@@ -16,6 +16,7 @@ import { loadHDR, setAniso, clearWorldGLTFs, disposeTexture } from './assets.js'
 import { clearProtoCache } from './cityprops.js';
 import { clearLifeCache } from './life.js';
 import { FACADE_OPTS } from './facade.js';
+import { createSplash } from './splash.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);
@@ -350,19 +351,15 @@ function toastLong(text) {
   el.textContent = text; clearTimeout(el._t); el._t = setTimeout(() => el.remove(), 9000);
 }
 $('#fsBtn').onclick = () => goFullscreen(true);
-// Browsers only allow fullscreen from a user gesture, so the first tap after loading ("tap to start")
-// switches it on. On phones it is re-requested on the next tap if the user (or the OS) left fullscreen.
-function tapToStart() {
+// Browsers only allow fullscreen and sound from a user gesture, so the first tap / key on the boot splash
+// ("НАЧАТЬ ИГРУ / PRESS START") switches them on. On phones fullscreen is re-requested on later taps too.
+function tapToStart(splash) {
   return new Promise((done) => {
-    $('#ldbar').parentElement.style.visibility = 'hidden';
-    $('#ldst').innerHTML = '<span style="display:inline-block;margin-top:6px;padding:14px 26px;border-radius:12px;background:linear-gradient(90deg,#ff3b2f,#c2180f);color:#fff;font-weight:900;letter-spacing:.14em;font-size:15px;animation:apxPulse 1.4s ease-in-out infinite">НАЖМИТЕ, ЧТОБЫ ИГРАТЬ</span>';
-    const st = document.createElement('style'); st.textContent = '@keyframes apxPulse{50%{transform:scale(1.06);opacity:.85}}'; document.head.appendChild(st);
-    $('#loading').style.cursor = 'pointer';
+    splash.showStart();
     const go = (e) => {
       if (e.type === 'keydown' && /^(Shift|Control|Alt|Meta|Tab)/.test(e.key)) return;
       removeEventListener('pointerup', go, true); removeEventListener('keydown', go, true);
       started = true; goFullscreen(false); audio.init();
-      $('#ldbar').parentElement.style.visibility = ''; $('#loading').style.cursor = '';
       done();
     };
     addEventListener('pointerup', go, true); addEventListener('keydown', go, true);
@@ -1111,20 +1108,24 @@ function tick(dt) {
 
 // ---------------------------------------------------------------- boot
 (async function boot() {
+  // boot splash (js/splash.js): the drive-in animation follows the real loading progress below
+  const splash = createSplash();
+  loading(false); // the plain loading screen is only for tracks now
   try {
-    loading(true, 0.2, 'Загрузка студии…');
+    splash.progress(0.15, 'Загрузка студии…');
     const env = await getEnv('qwantani_dusk_2_puresky');
     show3d.scene.environment = env.env; show3d.scene.environmentIntensity = 0.9;
-    loading(true, 0.5, 'Загрузка машины…');
+    splash.progress(0.5, 'Загрузка машины…');
     await showroomCar(S.car);
-    loading(true, 1);
-    requestAnimationFrame(frame);
-    await tapToStart();
-    loading(false);
+    splash.progress(1, 'Готово');
+    await splash.ready();
+    await tapToStart(splash);
     goMenu();
+    requestAnimationFrame(frame);
+    splash.close(); // fades out over the menu, then frees its canvases
     // Do NOT preload all 49 cars at boot — that caused iPhone Safari Jetsam OOM crashes! Cars load on-demand.
   } catch (e) {
-    console.error(e); loading(true, 1, 'Ошибка загрузки: ' + e.message);
+    console.error(e); splash.close(); loading(true, 1, 'Ошибка загрузки: ' + e.message);
   }
 })();
 document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'race' && !(session && session.online)) pause(); });
