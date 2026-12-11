@@ -4,6 +4,7 @@
 // 1280x720 H.264, no audio, ~1 MB, and its last second is cross-faded into the first one, so <video loop>
 // repeats without a jump. Decoding runs on the phone's video hardware: the main thread only moves a bar.
 // assets/tex/intro_poster.jpg (the first frame) is shown at once, before the video has arrived.
+// Phones in landscape are wider than 16:9: the frame is pinned to the top, so the crop eats road, never the logo.
 // The previous canvas splash is kept in assets_src/backup_splash_canvas/.
 //
 // API (used by main.js):
@@ -18,9 +19,9 @@ const VIDEO = 'assets/video/intro.mp4';
 const POSTER = 'assets/tex/intro_poster.jpg';
 
 const CSS = `
-#splash{position:fixed;inset:0;z-index:80;background:#05070b center/cover no-repeat;overflow:hidden;opacity:1;transition:opacity .6s ease;touch-action:none;user-select:none;-webkit-user-select:none}
+#splash{position:fixed;inset:0;z-index:80;background:#05070b 50% 0%/cover no-repeat;overflow:hidden;opacity:1;transition:opacity .6s ease;touch-action:none;user-select:none;-webkit-user-select:none}
 #splash.out{opacity:0;pointer-events:none}
-#splash video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .5s ease;pointer-events:none}
+#splash video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 0%;opacity:0;transition:opacity .5s ease;pointer-events:none}
 #splash video.on{opacity:1}
 #splash::after{content:'';position:absolute;left:0;right:0;bottom:0;height:34%;background:linear-gradient(transparent,rgba(3,4,8,.72));pointer-events:none}
 #splash .sp-ui{position:absolute;z-index:1;left:50%;bottom:max(4.5vh,calc(env(safe-area-inset-bottom) + 14px));transform:translateX(-50%);width:min(560px,74vw);display:flex;flex-direction:column;align-items:center;gap:10px;font-family:inherit}
