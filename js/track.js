@@ -439,9 +439,9 @@ export async function vegMaterial(file) {
   const cv = document.createElement('canvas'); cv.width = a.width * 2; cv.height = a.height;
   const g = cv.getContext('2d'); g.drawImage(a, 0, 0); g.drawImage(b, a.width, 0);
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  const m = new THREE.MeshLambertMaterial({ map: t, alphaTest: 0.45, side: THREE.DoubleSide });
+  const m = new THREE.MeshLambertMaterial({ map: t, alphaTest: 0.45, side: THREE.FrontSide });
   m.color.setRGB(1.5, 1.55, 1.35);
-  const dm = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: t, alphaTest: 0.45, side: THREE.DoubleSide });
+  const dm = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: t, alphaTest: 0.45, side: THREE.FrontSide });
   m.userData.keep = dm.userData.keep = t.userData.keep = true;
   const r = { m, dm }; vegMatCache.set(file, r); return r;
 }
@@ -453,6 +453,11 @@ export function crossGeometry(w, h) {
   for (let i = 0; i < ua.count; i++) { ua.setX(i, ua.getX(i) * 0.5); ub.setX(i, 0.5 + ub.getX(i) * 0.5); }
   const g = mergeGeometries([a, b]);
   const n = g.attributes.normal; for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0);
+  // explicit back faces (reversed winding, same up-normal): with side: DoubleSide three flips the normal of
+  // back-facing pixels to point down, so every quad seen from behind rendered pitch-black
+  const idx = Array.from(g.index.array), back = [];
+  for (let i = 0; i < idx.length; i += 3) back.push(idx[i], idx[i + 2], idx[i + 1]);
+  g.setIndex([...idx, ...back]);
   return g;
 }
 export async function scatterVeg(group, Q, list, positions, castShadow) {
@@ -468,7 +473,9 @@ export async function scatterVeg(group, Q, list, positions, castShadow) {
     const info = list[v]; const { m, dm } = await vegMaterial(info.file);
     if (!geos.has(v)) geos.set(v, crossGeometry(info.w, info.h));
     const im = new THREE.InstancedMesh(geos.get(v), m, arr.length);
-    arr.forEach((p, k) => { q.setFromAxisAngle(up, p.r); sc.setScalar(p.s); ps.set(p.x, p.y - 0.1, p.z); m4.compose(ps, q, sc); im.setMatrixAt(k, m4); });
+    // p.r is optional (city/highway lists have none): without it the matrix was NaN and the tree invisible,
+    // while its trunk collider still stopped cars ("invisible walls")
+    arr.forEach((p, k) => { q.setFromAxisAngle(up, p.r ?? ((p.x * 12.9898 + p.z * 78.233) % 6.2832)); sc.setScalar(p.s); ps.set(p.x, p.y - 0.1, p.z); m4.compose(ps, q, sc); im.setMatrixAt(k, m4); });
     im.castShadow = castShadow && Q.level >= 2; im.customDepthMaterial = dm; im.receiveShadow = false;
     im.computeBoundingSphere(); im.frustumCulled = true;
     if (CULL) CULL.push(im);

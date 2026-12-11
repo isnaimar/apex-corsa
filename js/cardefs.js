@@ -11,6 +11,24 @@ const READY = {
   tesla_roadster: { front: '-z', paint: ['Paint1Mtl'] }, maybach_gls: { front: '-z', paint: ['Body.3', 'Body.7', 'secondary'], jump: true }, // jump: SPACE / ПРЫЖОК button makes the car hop
 };
 
+// Official manufacturer figures: [0-100 km/h in seconds, top speed km/h] (limited speeds with the factory
+// performance package where one exists). vehicle.js calibrates every car to hit exactly these on a flat straight,
+// whatever the driver aids. Figures for cars never officially timed (race / concept cars) are the published claims.
+export const OFFICIAL = {
+  ae86: [8.5, 200], s15: [5.9, 250], rx7: [5.3, 250], m3e46: [5.2, 250], evox: [5.0, 242], r32: [5.6, 250],
+  supra: [4.9, 250], r34: [4.9, 250], nsx: [5.0, 270], p930: [5.2, 260], one1: [2.8, 440],
+  lambo_aventador: [2.8, 350], lambo_huracan: [2.9, 325], lambo_revuelto: [2.5, 350], lambo_urus: [3.4, 312],
+  rr_phantom: [5.4, 250], rr_wraith: [4.6, 250], rr_ghost: [4.8, 250],
+  bugatti_chiron: [2.4, 420], bugatti_veyron: [2.5, 431], bugatti_divo: [2.4, 380], u9: [2.36, 496],
+  m5f90: [3.3, 305], amg_gt: [3.2, 325], cls218: [4.4, 300], cls219: [4.5, 250],
+  mclaren_p1: [2.8, 350], mclaren_720s: [2.9, 341], mclaren_senna: [2.8, 340], c8: [2.9, 312],
+  zonda: [3.6, 345], huayra: [2.7, 350], laferrari: [2.9, 350], sf90: [2.5, 340], gt3rs: [3.2, 296],
+  jesko: [2.5, 480], r35: [2.8, 315], fordgt: [3.0, 348], r8: [3.0, 290], dbs: [3.4, 340], viper: [4.3, 298],
+  f40: [4.1, 324], mk5: [4.1, 250], mustang: [4.8, 250], challenger: [3.9, 320], g63: [4.5, 240], m4: [3.9, 290],
+  rs6: [3.6, 305], tesla_roadster: [2.1, 400], maybach_gls: [4.9, 250], nevera: [1.97, 412],
+};
+const official = (c) => (OFFICIAL[c.id] ? { ...c, t100: OFFICIAL[c.id][0], vtop: OFFICIAL[c.id][1] } : c);
+
 export const CARS = [
   { id: 'ae86', src: 'ae86', name: 'Toyota AE86 Trueno', length: 4.18, front: '+z', drive: 'RWD', mass: 940, power: 96, torque: 149, redline: 7600, gears: [3.59, 2.02, 1.38, 1.0, 0.86], final: 4.3, grip: 1.0, sample: 'corolla1400hi2', cls: 'C', defaultColor: '#f2f2f2' },
   { id: 's15', src: 's15', name: 'Nissan Silvia S15', length: 4.45, front: '+x', noPaint: true, drive: 'RWD', mass: 1250, power: 184, torque: 275, redline: 7200, gears: [3.32, 1.9, 1.31, 1.0, 0.77, 0.69], final: 4.08, grip: 1.03, sample: 'impreza2002_engine', cls: 'B', defaultColor: '#e8b800' },
@@ -24,7 +42,7 @@ export const CARS = [
   { id: 'p930', src: 'p930', name: 'Porsche 911 Turbo (930)', length: 4.29, front: '+z', paint: ['Material.001', 'Material.009'], drive: 'RWD', mass: 1300, power: 221, torque: 412, redline: 6800, gears: [3.18, 1.83, 1.26, 0.93], final: 4.22, grip: 1.02, sample: 'porsche_engine', cls: 'A', defaultColor: '#1d1d1d' },
   { id: 'one1', src: 'one1', name: 'Koenigsegg One:1', length: 4.5, front: '+z', drive: 'RWD', mass: 1360, power: 1000, torque: 1371, redline: 8250, gears: [2.75, 1.94, 1.5, 1.21, 1.0, 0.85, 0.72], final: 3.0, grip: 1.25, sample: 'mclarenf1', cls: 'X', vtop: 440, defaultColor: '#e9e9e9' },
   ...supercars(),
-].filter((c) => !globalThis.__APEX_CARS || globalThis.__APEX_CARS.includes(c.id)); // phone build ships a subset
+].map(official).filter((c) => !globalThis.__APEX_CARS || globalThis.__APEX_CARS.includes(c.id)); // phone build ships a subset
 
 // Supercars & hypercars (2nd batch). vtop (km/h) sets final drive + drag in vehicle.js. Specs ≈ real-world.
 // G6/G7/G8: typical dual-clutch / auto ratios. Cars appear once their model is prepared (READY).
@@ -75,7 +93,7 @@ export function supercars(all = false) {
   ];
   return L.filter((c) => all || READY[c[0]]).map(([id, name, length, drive, mass, power, torque, redline, gears, vtop, grip, sample, cls, defaultColor]) => ({
     id, src: id, name, length, drive, mass, power, torque, redline, gears, final: 3.5, vtop, grip, sample, cls, defaultColor, ...READY[id],
-  }));
+  })).map(official);
 }
 
 

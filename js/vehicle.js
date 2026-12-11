@@ -5,6 +5,24 @@ import * as THREE from 'three';
 const G = 9.81;
 const tyre = (a, B = 9.5) => Math.sin(1.4 * Math.atan(B * a)); // normalized lateral force vs slip angle (peak ~1)
 
+// endless flat straight: used to calibrate every car against its official 0-100 km/h time and top speed
+export const FLAT = {
+  def: { width: 1e4, env: 'calib', open: true }, grade: [0], limit: 1e9, colliders: null,
+  query(x, z, h, q) { q.i = 0; q.d = 0; q.y = 0; q.tx = 0; q.tz = 1; return q; },
+};
+const CALIB_DT = 1 / 120; // = physics step in main.js
+// calibration results, kept across visits (a phone pays the ~0.1 s per car only once); bump the version when
+// the physics or the official figures change
+const CALIB_KEY = 'apx_calib_v1';
+const calibCache = new Map((() => { try { return Object.entries(JSON.parse(localStorage.getItem(CALIB_KEY) || '{}')); } catch { return []; } })());
+const saveCalib = () => { try { localStorage.setItem(CALIB_KEY, JSON.stringify(Object.fromEntries(calibCache))); } catch {} };
+function t100Of(spec, dims, opts, pf, kT, cdA, final) {
+  const v = new Vehicle(spec, dims, { ...opts, calib: false });
+  v.pf = pf; v.kT = kT; v.cdA = cdA; v.final = final; v.ctrl.throttle = 1;
+  for (let t = 0; t < 40; t += CALIB_DT) { v.step(CALIB_DT, FLAT); if (v.u >= 100 / 3.6) return t + CALIB_DT; }
+  return 99;
+}
+
 export class Vehicle {
   constructor(spec, dims, opts = {}) {
     this.spec = spec;
@@ -22,11 +40,14 @@ export class Vehicle {
     this.cdA = 0.38 + 0.12 * (spec.cls === 'S' || spec.cls === 'X' ? 0 : 1);
     this.gears = spec.gears; this.final = spec.final;
     if (spec.vtop) {
-      // real top speed: top gear hits redline at vtop, drag sized so power just reaches it
+      // real top speed: top gear reaches redline a little above vtop, drag sized so the power just reaches vtop
       const v = spec.vtop / 3.6;
-      this.final = (spec.redline / 60) * 2 * Math.PI * this.R / (v * spec.gears[spec.gears.length - 1]);
+      this.final = (spec.redline / 60) * 2 * Math.PI * this.R / (v * 1.05 * spec.gears[spec.gears.length - 1]);
       this.cdA = (spec.power * 1000 * 0.84) / (0.6 * v * v * v);
     }
+    // pf: drive-force factor, kT: longitudinal (launch/brake) grip factor; set by calibrate() so the car
+    // matches its official 0-100 km/h time and top speed. Cornering grip is not touched.
+    this.pf = 1; this.kT = 1;
     this.redline = spec.redline; this.idle = 850;
     this.maxT = spec.torque; this.maxP = spec.power * 1000;
     // state
@@ -44,6 +65,46 @@ export class Vehicle {
     this.gripMode = !!opts.grip; // true: car only slides while/just after handbrake
     this.hbT = 0;
     this.canJump = !!spec.jump; this.bounceOn = false; this.bounceAmp = 0; this.bounceT = 0;
+    if (opts.calib !== false && spec.t100 && spec.vtop) this.calibrate(opts);
+  }
+
+  // Fit pf/kT (and drag) on a flat straight with full throttle, auto gearbox and these driver aids, so
+  // 0-100 km/h takes spec.t100 seconds and the car tops out at spec.vtop. ~10k physics steps, cached per car.
+  calibrate(opts) {
+    const sp = this.spec, d = this.dims;
+    const key = [sp.id, sp.t100, sp.vtop, this.R, this.wb, opts.assist ?? 0.6, !!opts.grip].join('|');
+    let c = calibCache.get(key);
+    if (!c) {
+      const o = { assist: opts.assist ?? 0.6, grip: !!opts.grip };
+      const vt = (sp.vtop / 3.6) * 1.004; // terminal speed just above vtop, so vtop is actually reached
+      const dragFor = (pf) => {
+        const ratio = this.gears[this.gears.length - 1] * this.final;
+        const rpm = (vt / this.R) * 60 / (2 * Math.PI) * ratio;
+        const F = Math.min(this.torque(rpm) * ratio * 0.86 / this.R, this.maxP * 0.86 / vt) * pf - 0.014 * this.m * G;
+        return Math.max(0.15, F / (0.6 * vt * vt));
+      };
+      let f = 1, cdA = dragFor(1);
+      for (let pass = 0; pass < 2; pass++) {
+        let lo = Math.log(pass ? f * 0.9 : 0.2), hi = Math.log(pass ? f * 1.1 : 6);
+        for (let k = 0; k < (pass ? 8 : 14); k++) {
+          const mid = (lo + hi) / 2, g = Math.exp(mid);
+          if (t100Of(sp, d, o, g, Math.max(1, g), cdA, this.final) > sp.t100) lo = mid; else hi = mid;
+        }
+        f = Math.exp((lo + hi) / 2);
+        if (pass) { // a gear change landing right at 100 km/h makes t100(f) step-wise: scan around, keep the closest
+          let best = Infinity, bf = f;
+          for (let k = -8; k <= 8; k++) {
+            const g = f * (1 + k * 0.015), e = Math.abs(t100Of(sp, d, o, g, Math.max(1, g), cdA, this.final) - sp.t100);
+            if (e < best - 1e-4) { best = e; bf = g; }
+          }
+          f = bf;
+        }
+        cdA = dragFor(f);
+      }
+      c = { pf: f, kT: Math.max(1, f), cdA };
+      calibCache.set(key, c); saveCalib();
+    }
+    this.pf = c.pf; this.kT = c.kT; this.cdA = c.cdA;
   }
 
   get speed() { return Math.hypot(this.u, this.w); }
@@ -115,7 +176,7 @@ export class Vehicle {
     if (this.shiftT === 0 && rpm < this.redline * 1.01) {
       const T = this.torque(this.rpm) * ratio * 0.86 / this.R;
       const P = (this.maxP * 0.86) / Math.max(Math.abs(this.u), 2);
-      Fdrive = Math.min(T, P) * driveIn;
+      Fdrive = Math.min(T, P) * driveIn * this.pf;
     }
     if (this.reverse) Fdrive = -Math.min(Fdrive, m * 3);
     // engine braking
@@ -125,7 +186,8 @@ export class Vehicle {
     const drv = this.spec.drive;
     const fr = drv === 'FWD' ? 0 : drv === 'AWD' ? 0.62 : 1;
     let FxR = Fdrive * fr, FxF = Fdrive * (1 - fr);
-    const maxR = mu * Fzr, maxF = mu * Fzf;
+    const muX = mu * this.kT; // longitudinal grip (launch / braking), calibrated per car
+    const maxR = muX * Fzr, maxF = muX * Fzf;
     this.hbT = c.handbrake ? 0.8 : Math.max(0, this.hbT - dt);
     const stable = this.gripMode && !c.handbrake;
     const esp = stable ? 1 - this.hbT / 0.8 : 0; // ESP fades back in after a handbrake slide
@@ -164,12 +226,12 @@ export class Vehicle {
     const alphaR = Math.atan2(this.w - this.b * this.r, uEff);
     // combined slip: longitudinal use eats lateral capacity
     let latF = mu * Fzf, latR = mu * Fzr;
-    const useF = Math.min(Math.abs(FxF) / (mu * Fzf), 0.99), useR = Math.min(Math.abs(FxR) / (mu * Fzr), stable ? 0.6 : 0.99);
+    const useF = Math.min(Math.abs(FxF) / maxF, 0.99), useR = Math.min(Math.abs(FxR) / maxR, stable ? 0.6 : 0.99);
     latF *= Math.sqrt(1 - useF * useF);
     latR *= Math.sqrt(1 - useR * useR);
     if (c.handbrake) latR *= 0.42;
     // wheelspin when drive force exceeds grip (no assist) -> rear steps out
-    this.wheelspin = stable ? 0 : Math.max(0, Math.abs(Fdrive * fr) / (mu * Fzr) - 1);
+    this.wheelspin = stable ? 0 : Math.max(0, Math.abs(Fdrive * fr) / maxR - 1);
     if (this.wheelspin > 0) latR *= 1 / (1 + this.wheelspin * 2.5);
     const FyF = -latF * tyre(alphaF) * this.Cf;
     // grip mode: rear tyre holds its peak force instead of falling off when it slides

@@ -44,47 +44,32 @@ export async function loadTrafficKinds(night, qLevel = 2) {
     g.scene.updateMatrixWorld(true);
     g.scene.traverse((o) => {
       if (!o.isMesh) return;
-      let mat = o.material;
-      if (night && /light|lamp|glass_front/i.test(mat.name)) { mat = mat.clone(); mat.emissive = new THREE.Color(0xfff0d0); mat.emissiveIntensity = 1.2; }
+      const mat = o.material; // night head/tail lights come from the instanced glow quads below
       const tris = (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
       raw.push({ geo: o.geometry, wm: o.matrixWorld.clone(), mat, tris });
     });
-    const parts = [];
-    if (qLevel <= 1 && raw.length > 2) {
-      // Keep the single largest textured mesh (car body / decals) + bake all trim/wheels/glass into 1 vertex-color mesh
-      let mainMat = null, bestT = -1;
-      const byTexMat = new Map();
-      for (const r of raw) {
-        if (r.mat.map) byTexMat.set(r.mat, (byTexMat.get(r.mat) || 0) + r.tris);
-      }
-      for (const [mt, t] of byTexMat) if (t > bestT) { bestT = t; mainMat = mt; }
-      const mainGs = [], restGs = [];
-      for (const r of raw) {
-        if (r.mat === mainMat) mainGs.push(normGeo(r.geo, r.wm, { needUv: true }));
-        else restGs.push(normGeo(r.geo, r.wm, { needUv: false, color: avgMatCol(r.mat) }));
-      }
-      if (mainGs.length) {
-        const mg = mainGs.length > 1 ? mergeGeometries(mainGs, false) : mainGs[0];
-        if (mainGs.length > 1) mainGs.forEach((x) => x.dispose());
-        if (mg) parts.push({ geo: mg, mat: mainMat });
-      }
-      if (restGs.length) {
-        const rg = restGs.length > 1 ? mergeGeometries(restGs, false) : restGs[0];
-        if (restGs.length > 1) restGs.forEach((x) => x.dispose());
-        if (rg) parts.push({ geo: rg, mat: trVcolMat });
-      }
-    } else {
-      // Merge parts that share a material
-      const byM = new Map();
-      for (const r of raw) { if (!byM.has(r.mat)) byM.set(r.mat, []); byM.get(r.mat).push(r); }
-      for (const [mat, list] of byM) {
-        const needUv = !!(mat.map || mat.emissiveMap);
-        const gs = list.map((r) => normGeo(r.geo, r.wm, { needUv }));
-        const mg = gs.length > 1 ? mergeGeometries(gs, false) : gs[0];
-        if (gs.length > 1) gs.forEach((x) => x.dispose());
-        if (mg) parts.push({ geo: mg, mat });
-      }
+    // Few draw calls per model at every quality level: the paint (body texture) and the tyres keep their own
+    // textured material; underbody, lights, plates, badges and glass are baked into ONE vertex-colour mesh.
+    // Glass becomes opaque dark, so the interior is never seen and is dropped (≈ a quarter of the triangles).
+    const hidden = (m) => /^UCB_Interior/i.test(m.name || ''); // cabin of the UCB-kit cars (pickup's "Interior" also holds its bed)
+    const isBody = (m) => /body/i.test(m.name || '') && !!m.map;
+    const isTyre = (m) => /tire|tyre|wheel|rim/i.test(m.name || '') && !!m.map;
+    const useful = raw.filter((r) => !hidden(r.mat));
+    const heroes = new Set();
+    for (const r of useful) if (isBody(r.mat) || (qLevel >= 1 && isTyre(r.mat))) heroes.add(r.mat);
+    if (!heroes.size) { // no named body material: the largest textured, non-underbody one
+      const byT = new Map(); for (const r of useful) if (r.mat.map && !/bottom|glass|light/i.test(r.mat.name || '')) byT.set(r.mat, (byT.get(r.mat) || 0) + r.tris);
+      let best = null, bt = -1; for (const [mt, t] of byT) if (t > bt) { bt = t; best = mt; }
+      if (best) heroes.add(best);
     }
+    const parts = [];
+    const merge = (gs) => { const g = gs.length > 1 ? mergeGeometries(gs, false) : gs[0]; if (gs.length > 1) gs.forEach((x) => x.dispose()); return g; };
+    for (const mat of heroes) {
+      const g = merge(useful.filter((r) => r.mat === mat).map((r) => normGeo(r.geo, r.wm, { needUv: true })));
+      if (g) parts.push({ geo: g, mat });
+    }
+    const rest = useful.filter((r) => !heroes.has(r.mat)).map((r) => normGeo(r.geo, r.wm, { needUv: false, color: avgMatCol(r.mat) }));
+    if (rest.length) { const g = merge(rest); if (g) parts.push({ geo: g, mat: trVcolMat }); }
     const s = box.getSize(new THREE.Vector3());
     out.push({ id: m.id, parts, len: s.z, wid: s.x, hgt: s.y, w: m.w });
   }
