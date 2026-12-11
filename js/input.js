@@ -7,13 +7,18 @@ export class Input {
     this.tilt = false; this.tiltAngle = 0; this.tiltZero = 0;
     this.pressed = new Set();
     this.mode = 'buttons';
+    // typing in a text field (player name, room code) must keep working: no game keys, no blocked space bar
+    const inField = (e) => { const t = e.target; return !!(t && t.closest && t.closest('input,textarea,select,[contenteditable]')); };
     addEventListener('keydown', (e) => {
+      if (inField(e)) return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
       if (!this.keys.has(e.code)) this.pressed.add(e.code);
       this.keys.add(e.code);
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
-    addEventListener('blur', () => this.keys.clear());
+    // keys held while the tab loses focus would otherwise stay "pressed" forever (stuck throttle / steering)
+    addEventListener('blur', () => { this.keys.clear(); this.pressed.clear(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { this.keys.clear(); this.pressed.clear(); } });
     addEventListener('deviceorientation', (e) => {
       if (e.beta == null) return;
       const landscape = Math.abs(window.orientation || (screen.orientation && screen.orientation.angle) || 0) === 90;
@@ -74,7 +79,8 @@ export class Input {
     for (const p of pads) {
       if (!p) continue;
       const ax = p.axes[0] || 0;
-      if (Math.abs(ax) > 0.08) analog = -Math.sign(ax) * Math.pow(Math.abs(ax), 1.4);
+      if (Math.abs(ax) > 0.12) analog = -Math.sign(ax) * Math.pow((Math.abs(ax) - 0.12) / 0.88, 1.4);
+      else if (p.buttons[14]?.pressed) steerT += 1; else if (p.buttons[15]?.pressed) steerT -= 1; // d-pad
       const rt = p.buttons[7]?.value || 0, lt = p.buttons[6]?.value || 0;
       gas = Math.max(gas, rt, p.buttons[0]?.pressed ? 1 : 0); brk = Math.max(brk, lt, p.buttons[2]?.pressed ? 1 : 0);
       if (p.buttons[1]?.pressed || p.buttons[5]?.pressed) hb = true;

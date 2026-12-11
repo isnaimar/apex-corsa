@@ -88,8 +88,11 @@ export class Colliders {
         const k = i * 7919 + j; if (!this.grid.has(k)) this.grid.set(k, []); this.grid.get(k).push(o);
       }
     };
-    for (const r of this.rects) put(r, r[0], r[1], r[2], r[3]);
-    for (const c of this.circles) put(c, c[0] - c[2], c[1] - c[2], c[0] + c[2], c[1] + c[2]);
+    // resolve() only reads the cell under a car's circle centre, so every solid is also registered in the cells within
+    // the car's reach (1 m radius): otherwise a car brushing a wall just across a cell border clipped straight through it
+    const M = 1.5;
+    for (const r of this.rects) put(r, r[0] - M, r[1] - M, r[2] + M, r[3] + M);
+    for (const c of this.circles) put(c, c[0] - c[2] - M, c[1] - c[2] - M, c[0] + c[2] + M, c[1] + c[2] + M);
   }
   // push the car (two circles along its length) out of solids; returns impact speed
   resolve(v) {

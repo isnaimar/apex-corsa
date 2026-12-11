@@ -9,7 +9,7 @@ import { collideCars } from './vehicle.js';
 import { CamRig } from './camera.js';
 import { Input } from './input.js';
 import { AudioSys } from './audio.js';
-import { Skids, Smoke } from './fx.js';
+import { Skids, Smoke, Sparks, Rain } from './fx.js';
 import { Net } from './net.js';
 import { Traffic, TrackPath, loadTrafficKinds } from './traffic.js';
 import { loadHDR, setAniso, clearWorldGLTFs, disposeTexture } from './assets.js';
@@ -107,6 +107,7 @@ function loading(on, pct = 0, text = '') {
   if (text) $('#ldst').textContent = text;
 }
 function show(id) {
+  if (!(Array.isArray(id) && id.includes('hud'))) { const vg = $('#vig'); if (vg) vg.style.opacity = 0; }
   for (const s of ['menu', 'garage', 'setup', 'online', 'settings', 'hud', 'touch', 'pause', 'results']) $('#' + s).classList.toggle('show', s === id || (Array.isArray(id) && id.includes(s)));
 }
 let toastT = 0;
@@ -471,6 +472,10 @@ function disposeSession(s) {
   if (s.traffic) s.traffic.dispose();
   if (s.skids) s.skids.dispose();
   if (s.smoke) s.smoke.dispose();
+  if (s.dust) s.dust.dispose();
+  if (s.sparks) s.sparks.dispose();
+  if (s.rain) s.rain.dispose();
+  if (s.sun) s.sun.dispose(); // frees the 1-2k shadow map render target (leaked on every restart before)
   if (s.scene) s.scene.clear();
   clearProtoCache();
   clearLifeCache();
@@ -480,7 +485,7 @@ function disposeSession(s) {
 
 async function startSession(cfg) {
   state = 'loading'; show([]); loading(true, 0.05, 'Подготовка…');
-  audio.music(null); audio.stopEngines(); audio.stopLoops();
+  audio.music(null); audio.stopEngines(); audio.stopLoops(); audio.setPaused(false);
   if (session) { disposeSession(session); session = null; }
   if (pr !== basePR) { pr = basePR; resize(); }
   fpsAvg = 60; slowT = fastT = 0;
@@ -494,6 +499,7 @@ async function startSession(cfg) {
     const env = await getEnv(L.hdri);
     scene.environment = env.env; scene.background = env.hdr;
     scene.environmentIntensity = L.envInt; scene.backgroundIntensity = L.night ? 0.5 : 1;
+    if (L.rain) scene.background = new THREE.Color(L.fog); // overcast: flat grey sky that melts into the fog
     scene.fog = new THREE.FogExp2(L.fog, L.fogDen);
     renderer.toneMappingExposure = L.exposure;
     const sun = new THREE.DirectionalLight(L.sun, L.sunInt);
@@ -508,6 +514,10 @@ async function startSession(cfg) {
     loading(true, 0.2, 'Трасса…');
     const track = new Track(def);
     const world = await buildWorld(track, scene, Q, L, (t) => loading(true, 0.2 + Math.random() * 0.25, t + '…'));
+    if (L.rain) world.traverse((o) => { // wet look: darker, glossy asphalt that reflects the sky
+      const mt = o.material; if (!mt || Array.isArray(mt) || !mt.userData.pbr || !/asphalt/.test(mt.userData.pbr)) return;
+      mt.roughness = 0.34; mt.envMapIntensity = 1.7; mt.color.multiplyScalar(0.72);
+    });
 
     loading(true, 0.55, 'Машины…');
     const cars = [];
@@ -535,6 +545,7 @@ async function startSession(cfg) {
       loading(true, 0.55 + (0.35 * ++k) / entries.length, 'Машины…');
       const car = new Car(spec, tpl, { id: e.id, name: e.name, color: e.color, isPlayer: e.isPlayer, remote: e.remote, ai: e.ai && !e.remote, quality: Q.level, assist: e.isPlayer ? (cfg.mode === 'drift' ? Math.min(S.assist, 0.3) : S.assist) : 0.7, auto: e.isPlayer ? S.gear === 'auto' : true, grip: e.isPlayer && cfg.mode !== 'drift' });
       car.setNight(L.night);
+      if (L.rain) car.veh.mu *= 0.8; // wet asphalt (set before the AI builds its speed profile, so it slows down for corners too)
       scene.add(car.root); cars.push(car);
       if (e.ai && !e.remote) car.ai = new AIDriver(car, track, cfg.diff || 'medium', k);
       if (e.ai) car.isAI = true;
@@ -581,10 +592,13 @@ async function startSession(cfg) {
     }
     const skids = new Skids(scene, Q.level >= 1 ? 2000 : 800);
     const smoke = new Smoke(scene, Q.level >= 1 ? 140 : 60);
-    if (L.night) smoke.setTint(0x777777);
+    if (L.night) smoke.setTint(0x777777); else if (L.rain) smoke.setTint(0xaab2bd);
+    const rain = L.rain ? new Rain(scene, Q.level >= 1 ? 1500 : 800) : null;
+    const dust = new Smoke(scene, Q.level >= 1 ? 70 : 30); dust.setTint(L.night ? 0x5a4d3b : 0x9c8662);
+    const sparks = new Sparks(scene, Q.level >= 1 ? 96 : 48);
     session = {
       cfg, mode: cfg.mode, online: !!cfg.online, scene, track, world, cars, player, sun, L, Q, ghost, traffic,
-      skids, smoke, time: -3.6, elapsed: 0, phase: 'countdown', acc: 0, laps: cfg.mode === 'race' ? cfg.laps : Infinity,
+      skids, smoke, dust, sparks, rain, time: -3.6, elapsed: 0, phase: 'countdown', acc: 0, laps: cfg.mode === 'race' ? cfg.laps : Infinity,
       drift: { score: 0, chain: 0, mult: 1, timer: 120, best: store.get('drift.' + cfg.track, 0), idle: 0 },
       ghostRec: [], ghostBest: store.get(`ghost.${cfg.track}.${player.spec.id}`, null), bestLap: store.get(`best.${cfg.track}`, 0),
       lastBeep: 4, finishedAt: 0, netT: 0, hudT: 0,
@@ -620,13 +634,13 @@ async function startSession(cfg) {
   }
 }
 
-function pause() { if (state !== 'race') return; state = 'paused'; show(['hud', 'pause']); }
-function resume() { if (state !== 'paused') return; state = 'race'; show(['hud', 'touch']); }
+function pause() { if (state !== 'race') return; state = 'paused'; show(['hud', 'pause']); audio.setPaused(true); }
+function resume() { if (state !== 'paused') return; state = 'race'; show(['hud', 'touch']); audio.setPaused(false); }
 function quitSession(silent) {
   if (session && session.online && net.host && !silent) net.send({ t: 'lobbyback' });
   if (session) { disposeSession(session); session = null; }
   pinCarTemplates([S.car]);
-  audio.stopEngines(); audio.stopLoops();
+  audio.stopEngines(); audio.stopLoops(); audio.setPaused(false);
   if (net.active && !silent) { state = 'online'; show('online'); buildOnline(); audio.music('menu'); return; }
   if (!silent) goMenu();
 }
@@ -667,7 +681,7 @@ function step(dt) {
   const pc = player.veh.ctrl;
   pc.steer = input.steer; pc.throttle = input.throttle; pc.brake = input.brake; pc.handbrake = input.handbrake; pc.jump = input.jump;
   if (player.veh.canJump) jmpBtn.classList.toggle('active', !!player.veh.bounceOn);
-  if (input.wasPressed('KeyE')) pc.shiftUp = true; if (input.wasPressed('KeyQ')) pc.shiftDown = true;
+  if (!player.veh.auto) { if (input.wasPressed('KeyE')) pc.shiftUp = true; if (input.wasPressed('KeyQ')) pc.shiftDown = true; } else pc.shiftUp = pc.shiftDown = false;
   if (input.wasPressed('KeyR')) player.respawn();
   if (input.wasPressed('KeyC')) camRig.next();
   if (input.wasPressed('Escape') || input.wasPressed('KeyP')) { pause(); return; }
@@ -693,6 +707,23 @@ function step(dt) {
     for (const c of cars) if (c.ai) { c.ai.update(dt, aiSee, player); c.ai.setPace(c.progress - humanLead); if (c.finished) { c.veh.ctrl.throttle = Math.min(c.veh.ctrl.throttle, 0.35); } }
   }
 
+  // slipstream: a car that sits 3-30 m straight behind another (or a traffic car) pushes through less air
+  if (s.phase === 'race') {
+    const others = s.traffic ? cars.concat(s.traffic.bodies()) : cars;
+    for (const c of cars) {
+      if (c.remote || c.ghost) continue;
+      const v = c.veh, sy = Math.sin(v.yaw), cy = Math.cos(v.yaw); let dr = 0;
+      if (v.u > 18) for (const o of others) {
+        if (o === c || o.ghost) continue;
+        const ov = o.veh, dx = ov.x - v.x, dz = ov.z - v.z;
+        if (dx > 32 || dx < -32 || dz > 32 || dz < -32) continue;
+        const fwd = dx * sy + dz * cy, lat = dx * cy - dz * sy;
+        if (fwd > 3 && fwd < 30 && Math.abs(lat) < 2.2 && ov.u > 15) dr = Math.max(dr, (1 - fwd / 30) * (1 - Math.abs(lat) / 2.2));
+      }
+      v.draft += (dr - v.draft) * Math.min(1, dt * 4);
+    }
+  }
+
   // physics
   s.acc += dt; let n = 0;
   while (s.acc >= H && n < 8) {
@@ -710,7 +741,7 @@ function step(dt) {
   // progress, laps, positions
   for (const c of cars) {
     if (c.remote) continue;
-    const ev = c.updateProgress(s.time);
+    const ev = c.updateProgress(s.time, dt);
     if (s.phase !== 'race') continue;
     if (ev === 'lap') onLap(c);
   }
@@ -718,7 +749,14 @@ function step(dt) {
     const ordered = cars.slice().sort((a, b) => (a.finished && b.finished ? a.finishTime - b.finishTime : a.finished ? -1 : b.finished ? 1 : b.progress - a.progress));
     ordered.forEach((c, i) => (c.position = i + 1));
     s.ordered = ordered;
+    if (s.phase === 'race' && !player.finished) {
+      if (s.lastPos && player.position < s.lastPos && s.time - (s.posT || -9) > 1.5) { toast(`ОБГОН · ${player.position}-е место`, 1.4); s.posT = s.time; }
+      s.lastPos = player.position;
+    }
   }
+
+  // wrong way (closed circuits only: open city / highway have lanes in both directions)
+  if (s.phase === 'race' && player.wrongWay > 1.0 && !player.finished && (s.mode === 'race' || s.mode === 'time' || s.mode === 'drift' || s.mode === 'free')) center('НЕ ТУДА!', 0.3, '#ff6a5a');
 
   // drift scoring
   if (s.mode === 'drift' && s.phase === 'race') driftScore(dt);
@@ -728,9 +766,14 @@ function step(dt) {
   if (s.mode === 'traffic' && s.phase === 'race' && !s.finishedAt) trafficScore(dt);
 
   // impacts
-  if (player.veh.impact > 3) { audio.oneShot(player.veh.impact > 9 ? 'crash1' : 'crash3', Math.min(1, player.veh.impact / 14)); camRig.shake = Math.min(0.35, player.veh.impact * 0.03); if (s.mode === 'drift') { s.drift.chain = 0; s.drift.mult = 1; toast('Касание! Связка сброшена'); }
+  if (player.veh.impact > 3) { if (isMobile && navigator.vibrate && performance.now() - (s.vibT || 0) > 250) { s.vibT = performance.now(); try { navigator.vibrate(Math.min(90, Math.round(player.veh.impact * 7))); } catch {} }
+    audio.oneShot(player.veh.impact > 9 ? 'crash1' : 'crash3', Math.min(1, player.veh.impact / 14)); camRig.shake = Math.min(0.3, player.veh.impact * 0.022); if (s.mode === 'drift') { s.drift.chain = 0; s.drift.mult = 1; toast('Касание! Связка сброшена'); }
     if (s.mode === 'traffic' && s.tr.comboT > -1) { const t = s.tr; if (t.combo > 0) toast(`АВАРИЯ! Серия сгорела (−${Math.round(t.combo)})`); else toast('АВАРИЯ!'); t.combo = 0; t.mult = 1; t.comboT = -1.5; t.crashes++; } }
-  for (const c of cars) c.veh.impact = 0;
+  for (const c of cars) {
+    const v = c.veh;
+    if (v.impact > 2.5 && !c.ghost) emitSparks(s, c);
+    v.impact = 0;
+  }
 
   // finish (race)
   if (s.mode === 'race' && player.finished && !s.finishedAt) { s.finishedAt = performance.now(); }
@@ -751,6 +794,19 @@ function step(dt) {
       }
     }
   }
+}
+
+// sparks at the contact point: a wall scrape throws them along the car's travel direction, a car-car hit at its nose/tail
+function emitSparks(s, c) {
+  const v = c.veh, cp = camera.position;
+  if ((v.x - cp.x) ** 2 + (v.z - cp.z) ** 2 > 90 * 90) return;
+  const dir = v.u >= 0 ? 1 : -1, sy = Math.sin(v.yaw) * dir, cy = Math.cos(v.yaw) * dir, tr = s.track;
+  let x = v.x + sy * c.dims.length * 0.42, z = v.z + cy * c.dims.length * 0.42;
+  if (!tr.def.open && Math.abs(v.q.d) > tr.limit - 1.5) {
+    const side = Math.sign(v.q.d), nx = v.q.tz * side, nz = -v.q.tx * side;
+    x = v.x + nx * c.dims.width * 0.5; z = v.z + nz * c.dims.width * 0.5;
+  }
+  s.sparks.burst(x, v.y, z, sy, cy, Math.min(22, 6 + Math.round(v.impact * 1.4)), 6 + Math.min(10, Math.abs(v.u) * 0.25));
 }
 
 function interpRemote(c, t, track) {
@@ -781,6 +837,7 @@ function onLap(c) {
     const isBest = !s.bestLap || c.lastLap < s.bestLap;
     if (isBest && (s.mode === 'race' || s.mode === 'time')) { s.bestLap = c.lastLap; store.set(`best.${s.cfg.track}`, c.lastLap); }
     if (s.mode === 'race' || s.mode === 'time') toast(`КРУГ ${fmt(c.lastLap)}${isBest ? ' · РЕКОРД!' : ''}`, 2.5);
+    if (s.mode === 'race' && s.laps > 1 && c.lap === s.laps) center('ПОСЛЕДНИЙ КРУГ', 2.2, '#ffd24a');
     if (s.mode === 'time') {
       if (!s.ghostBest || c.lastLap < s.ghostBest.time) { s.ghostBest = { time: c.lastLap, rec: s.ghostRec }; store.set(`ghost.${s.cfg.track}.${c.spec.id}`, s.ghostBest); }
       s.ghostRec = [];
@@ -886,6 +943,7 @@ function hud(dt) {
   const s = session, p = s.player, v = p.veh;
   s.hudT -= dt; if (s.hudT > 0) return; s.hudT = 1 / 15;
   $('#hSpd').textContent = Math.round(Math.abs(v.u) * 3.6);
+  { const vg = $('#vig'); if (vg) vg.style.opacity = Math.max(0, Math.min(0.9, (Math.abs(v.u) * 3.6 - 110) / 190)).toFixed(2); }
   $('#hGear').textContent = v.reverse ? 'R' : Math.abs(v.u) < 0.5 && v.ctrl.throttle < 0.1 ? 'N' : v.gear;
   $('#hRpm').style.width = Math.min(100, (v.rpm / v.redline) * 100).toFixed(1) + '%';
   if (s.mode === 'race') { $('#hPosV').innerHTML = `${p.position}<small>/${s.cars.length}</small>`; }
@@ -931,7 +989,8 @@ function effects(dt) {
     c.syncVisual(dt, v.ctrl.brake > 0.15 && !v.reverse);
     const lodD = [18, 30, 60][s.Q.level]; // full-detail originals are heavy; the 5 cm stand-in is indistinguishable this far
     c.setLOD(!c.isPlayer && (v.x - camPos.x) ** 2 + (v.z - camPos.z) ** 2 > lodD * lodD);
-    if (!near || c.ghost) continue;
+    if (c.ghost) continue;
+    if (!near) { if (!c.isPlayer) audio.muteEngine(c.id); continue; }
     const slip = Math.max(0, v.slipR - 0.14) * 3.2 + v.wheelspin * 0.8 + (v.ctrl.handbrake && Math.abs(v.u) > 3 ? 0.8 : 0) + (v.ctrl.brake > 0.9 && Math.abs(v.u) > 12 && v.slipF > 0.12 ? 0.5 : 0);
     const sy = Math.sin(v.yaw), cy = Math.cos(v.yaw);
     const rx = cy, rz = -sy;
@@ -940,12 +999,41 @@ function effects(dt) {
       const wx = v.x + rx * side * c.dims.width * 0.4 - sy * (v.b), wz = v.z + rz * side * c.dims.width * 0.4 - cy * (v.b);
       s.skids.add(c.id + side, wx, v.y, wz, rx, rz, v.onGrass ? 0 : slip);
       if (slip > 0.45 && Math.random() < 0.55 && !v.onGrass) s.smoke.emit(wx, v.y, wz, v.u * sy, v.u * cy, slip);
+      else if (s.rain && !v.onGrass && Math.abs(v.u) > 14 && Math.random() < 0.3) s.smoke.emit(wx, v.y, wz, v.u * sy * 0.35, v.u * cy * 0.35, 0.3); // tyre spray on wet asphalt
+      else if (v.onGrass && Math.abs(v.u) > 5 && Math.random() < 0.5) s.dust.emit(wx, v.y, wz, v.u * sy * 0.7, v.u * cy * 0.7, Math.min(1, Math.abs(v.u) / 24)); // dust kicked up on grass
+      // continuous scrape sparks while grinding along a wall
+      if (side === 1 && !s.track.def.open && Math.abs(v.q.d) > s.track.limit - 0.3 && Math.abs(v.u) > 12 && Math.random() < 0.6) {
+        const sd = Math.sign(v.q.d); s.sparks.burst(v.x + v.q.tz * sd * c.dims.width * 0.5, v.y, v.z - v.q.tx * sd * c.dims.width * 0.5, sy * Math.sign(v.u), cy * Math.sign(v.u), 2, 7);
+      }
     }
-    if (c.isPlayer) { audio.skid(v.onGrass ? 0 : Math.max(0, slip - 0.2) * 0.6); audio.road(Math.min(0.35, Math.abs(v.u) / 80)); }
-    const d = Math.hypot(v.x - camPos.x, v.z - camPos.z);
-    audio.updateEngine(c.id, v.rpm, v.redline, c.remote ? 0.6 : v.ctrl.throttle, c.isPlayer ? 0 : d);
+    if (c.isPlayer) {
+      audio.skid(v.onGrass ? 0 : Math.max(0, slip - 0.2) * 0.6);
+      audio.road(v.onGrass ? Math.min(0.7, Math.abs(v.u) / 30) : Math.min(0.35, Math.abs(v.u) / 80)); // grass rumbles louder
+      const kmh = Math.abs(v.u) * 3.6; audio.wind(Math.pow(kmh / 260, 2) * 0.5); // wind noise grows with speed
+      // gearbox / turbo character: pop on upshift under power, blip on downshift, blow-off when lifting at high revs
+      if (c._g !== undefined && !v.reverse) {
+        if (v.gear > c._g && v.ctrl.throttle > 0.5) audio.burst('highpass', 4200, 0.16, 0.13);
+        else if (v.gear < c._g) audio.burst('lowpass', 700, 0.1, 0.2);
+      }
+      if (c._thr > 0.8 && v.ctrl.throttle < 0.1 && v.rpm > v.redline * 0.7 && Math.abs(v.u) > 8) audio.burst('highpass', 2600, 0.28, 0.15);
+      c._g = v.gear; c._thr = v.ctrl.throttle;
+    }
+    const dx = v.x - camPos.x, dz = v.z - camPos.z, d = Math.hypot(dx, dz);
+    let pan = 0, closing = 0;
+    if (!c.isPlayer && d > 0.5) {
+      pan = (dx * -_camFwd.z + dz * _camFwd.x) / d; // + = right of the camera
+      const pv = s.player.veh, ps = Math.sin(pv.yaw), pc = Math.cos(pv.yaw);
+      const rvx = v.u * sy + v.w * cy - (pv.u * ps + pv.w * pc), rvz = v.u * cy - v.w * sy - (pv.u * pc - pv.w * ps);
+      closing = -((rvx * dx + rvz * dz) / d); // + = getting closer
+    }
+    audio.updateEngine(c.id, v.rpm, v.redline, c.remote ? 0.6 : v.ctrl.throttle, c.isPlayer ? 0 : d, pan, closing);
   }
-  s.smoke.update(dt);
+  s.smoke.update(dt); s.dust.update(dt); s.sparks.update(dt, pr);
+  if (s.rain) {
+    const pv = s.player.veh, ps = Math.sin(pv.yaw), pc = Math.cos(pv.yaw);
+    s.rain.update(dt, camPos, pv.u * ps + pv.w * pc, pv.u * pc - pv.w * ps);
+    audio.rain(0.17);
+  }
   // distance culling of scenery chunks (instanced cells)
   const T = s.track;
   if (T && T.animators) for (const a of T.animators) a(dt, camPos, s.cars, _camFwd);

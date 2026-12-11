@@ -57,7 +57,7 @@ export class Vehicle {
     this.ax = 0; this.ay = 0; this.pitch = 0; this.roll = 0; this.pitchV = 0; this.rollV = 0;
     this.spin = 0; this.slipF = 0; this.slipR = 0; this.wheelspin = 0; this.lock = 0;
     this.onGrass = false; this.hint = -1; this.q = {};
-    this.impact = 0;
+    this.impact = 0; this.draft = 0;
     this.ctrl = { throttle: 0, brake: 0, steer: 0, handbrake: false, shiftUp: false, shiftDown: false };
     this.auto = opts.auto !== false;
     this.assist = opts.assist ?? 0.6; // 0..1 stability/traction help
@@ -243,7 +243,7 @@ export class Vehicle {
     FxF = THREE.MathUtils.clamp(FxF, -maxF, maxF); FxR = THREE.MathUtils.clamp(FxR, -maxR * (1 + this.wheelspin * 0.0), maxR);
 
     // ----- resistances -----
-    const drag = 0.5 * 1.2 * this.cdA * this.u * Math.abs(this.u);
+    const drag = 0.5 * 1.2 * this.cdA * this.u * Math.abs(this.u) * (1 - 0.24 * (this.draft || 0)); // slipstream: less air resistance right behind another car
     const roll = (this.onGrass ? 0.09 : 0.014) * m * G * Math.tanh(this.u * 2);
     const gradeF = -m * G * Math.sin(Math.atan(track.grade[this.q.i] || 0)) * Math.cos(this.yaw - Math.atan2(this.q.tx, this.q.tz));
 
@@ -307,6 +307,16 @@ export class Vehicle {
     this.jumpHeld = !!this.ctrl.jump;
     this.bounceAmp += ((this.bounceOn ? 1 : 0) - this.bounceAmp) * Math.min(1, dt * 4);
     if (this.bounceAmp > 0.001) this.bounceT += dt; else this.bounceT = 0;
+
+    // numeric safety net: one NaN/Infinity (extreme collision, bad track data) would freeze the car for good.
+    // Remember the last sane pose and fall back to it with zero velocity.
+    if (Number.isFinite(this.x + this.y + this.z + this.yaw + this.u + this.w + this.r + this.steer) && Math.abs(this.u) < 150 && Math.abs(this.w) < 150) {
+      this._gx = this.x; this._gy = this.y; this._gz = this.z; this._gyaw = this.yaw;
+    } else if (this._gx !== undefined) {
+      this.x = this._gx; this.y = this._gy; this.z = this._gz; this.yaw = this._gyaw;
+      this.u = this.w = this.r = 0; this.steer = 0; this.ax = this.ay = 0; this.rpm = this.idle;
+      track.query(this.x, this.z, -1, this.q); this.hint = this.q.i;
+    }
   }
 
   // visual suspension (pitch / roll springs)
@@ -314,10 +324,17 @@ export class Vehicle {
     // smooth the raw G-forces (they spike on bumps/contacts), small angles, critically damped springs = no rocking
     const f = Math.min(1, dt * 6);
     this.axF = (this.axF || 0) + (this.ax - (this.axF || 0)) * f; this.ayF = (this.ayF || 0) + (this.ay - (this.ayF || 0)) * f;
-    const tp = THREE.MathUtils.clamp(-this.axF * 0.0028, -0.026, 0.022), tr = THREE.MathUtils.clamp(-this.ayF * 0.0034, -0.034, 0.034);
-    const k = 42, d = 2 * Math.sqrt(k) * 1.05;
+    const tp = THREE.MathUtils.clamp(-this.axF * 0.0038, -0.04, 0.034), tr = THREE.MathUtils.clamp(-this.ayF * 0.0046, -0.05, 0.05);
+    const k = 42, d = 2 * Math.sqrt(k) * 0.9; // slightly under-damped: the body settles with a small, natural wobble
     this.pitchV += ((tp - this.pitch) * k - this.pitchV * d) * dt; this.pitch += this.pitchV * dt;
     this.rollV += ((tr - this.roll) * k - this.rollV * d) * dt; this.roll += this.rollV * dt;
+    // fine road / engine vibration (visual only, not fed back into physics)
+    this.visT = (this.visT || 0) + dt;
+    const sp = Math.min(1, Math.abs(this.u) / 55), eng = this.ctrl.throttle > 0.05 || this.rpm > this.idle * 1.4 ? Math.min(1, this.rpm / this.redline) : 0, T = this.visT;
+    const surf = this.onGrass ? 2.6 : 1;
+    this.vibP = (Math.sin(T * 41) * 0.5 + Math.sin(T * 23.7 + 1.3) * 0.5) * 0.00055 * sp * surf + Math.sin(T * (28 + eng * 40)) * 0.00035 * (0.25 + eng);
+    this.vibR = (Math.sin(T * 37 + 0.6) * 0.5 + Math.sin(T * 19.1) * 0.5) * 0.0006 * sp * surf;
+    this.vibY = (Math.sin(T * 33) * 0.5 + Math.sin(T * 17.3 + 2) * 0.5) * 0.0016 * sp * surf;
     this.spin += (this.u / this.R) * dt * (this.ctrl.handbrake && Math.abs(this.u) > 1 ? 0 : 1);
   }
 }

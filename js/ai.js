@@ -54,7 +54,9 @@ export class AIDriver {
     const look = 7 + Math.abs(spd) * 0.42;
     const ahead = Math.round(look / 2);
     const j = (i + ahead) % N;
-    const lat = THREE.MathUtils.clamp(tr.rlOff[j] + this.lane, -tr.limit + 1.2, tr.limit - 1.2);
+    let lat = THREE.MathUtils.clamp(tr.rlOff[j] + this.lane, -tr.limit + 1.2, tr.limit - 1.2);
+    // off the asphalt: aim back towards the middle of the road instead of following the (wide) racing line
+    if (v.onGrass) { lat *= 0.35; this.lane *= 0.9; this.laneTarget *= 0.9; }
     const tx = tr.px[j] + tr.tz[j] * lat, tz = tr.pz[j] - tr.tx[j] * lat;
     const dx = tx - v.x, dz = tz - v.z;
     const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
@@ -76,6 +78,7 @@ export class AIDriver {
       target = Math.min(target, allowed);
     }
     target *= this.pace;
+    if (v.onGrass) target = Math.min(target, Math.max(14, spd * 0.9)); // grip is ~40% lower on grass: don't keep charging
     if (blocked && blockDist < 9 && Math.abs(this.lane - this.laneTarget) > 1) target = Math.min(target, blocked.veh.u + 0.5);
     // mistakes (easy AI runs wide sometimes)
     if (this.mistakeT > 0) { this.mistakeT -= dt; target *= 1.08; }
@@ -85,13 +88,20 @@ export class AIDriver {
     else if (err < -1.5) { c.throttle = 0; c.brake = Math.min(1, -err * 0.12); }
     else { c.throttle = 0.35 + err * 0.2; c.brake = 0; }
     // traction: ease throttle if sliding
-    if (v.slipR > 0.18) c.throttle *= 0.5;
+    // (gradual: the old flat x0.5 let powerful RWD cars keep fishtailing at crawl speed)
+    if (v.slipR > 0.1 && spd > 8) c.throttle *= THREE.MathUtils.clamp(1 - (v.slipR - 0.1) * 5, 0.12, 1);
     c.handbrake = false;
 
     // ---- recovery ----
     const heading = fx * q.tx + fz * q.tz;
     if (car.raceActive && Math.abs(spd) < 1.5 && c.throttle > 0.3) this.stuck += dt; else this.stuck = Math.max(0, this.stuck - dt);
     if (heading < -0.3 && car.raceActive) this.stuck += dt * 0.5;
+    // far below the target pace for a long time (spun out, boxed in, fishtailing) -> put it back on the road
+    if (car.raceActive && spd < Math.min(10, target * 0.3)) this.crawlT = (this.crawlT || 0) + dt; else this.crawlT = Math.max(0, (this.crawlT || 0) - dt * 2);
+    if (this.crawlT > 7) { car.respawn(); this.crawlT = 0; this.stuck = 0; }
+    // crawling around on the grass for a long time -> put the car back on the road
+    if (car.raceActive && v.onGrass && Math.abs(spd) < 8) this.grassT = (this.grassT || 0) + dt; else this.grassT = Math.max(0, (this.grassT || 0) - dt * 2);
+    if (this.grassT > 6) { car.respawn(); this.grassT = 0; this.stuck = 0; }
     if (this.stuck > 2.5) { car.respawn(); this.stuck = 0; }
   }
 

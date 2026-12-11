@@ -186,6 +186,7 @@ export function pbrMaterial(name, opts = {}) {
   if (opts.normal !== false) { m.normalMap = loadTex(`${base}_nor.jpg`, { srgb: false }); m.normalScale.setScalar(opts.normalScale ?? 1); }
   if (opts.arm !== false) { const arm = loadTex(`${base}_arm.jpg`, { srgb: false }); m.roughnessMap = arm; m.aoMap = opts.ao ? arm : null; }
   if (opts.color) m.color.set(opts.color);
+  m.userData.pbr = name;
   return m;
 }
 

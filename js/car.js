@@ -258,7 +258,7 @@ export class Car {
   }
 
   // progress & laps. returns 'lap' when a lap is completed
-  updateProgress(time) {
+  updateProgress(time, dt = 1 / 60) {
     const tr = this.track, q = this.veh.q, L = tr.length;
     const s = q.s;
     let ev = null;
@@ -278,7 +278,7 @@ export class Car {
     this.progress = (this.lap - 1) * L + s;
     // wrong way
     const fx = Math.sin(this.veh.yaw), fz = Math.cos(this.veh.yaw);
-    if (fx * q.tx + fz * q.tz < -0.4 && Math.abs(this.veh.u) > 4) this.wrongWay += 1 / 60; else this.wrongWay = 0;
+    if (fx * q.tx + fz * q.tz < -0.4 && Math.abs(this.veh.u) > 4) this.wrongWay += dt; else this.wrongWay = 0;
     return ev;
   }
 
@@ -297,8 +297,8 @@ export class Car {
       lift = 0.18 * v.bounceAmp * Math.abs(Math.sin(Math.PI * v.bounceT / 0.7));
       rock = 0.014 * v.bounceAmp * Math.sin(Math.PI * v.bounceT / 0.7 * 2);
     }
-    this.body.position.y = lift;
-    this.body.rotation.set(-Math.atan(grade) * relYaw + v.pitch + rock, 0, v.roll, 'YXZ');
+    this.body.position.y = lift + (v.vibY || 0);
+    this.body.rotation.set(-Math.atan(grade) * relYaw + v.pitch + rock + (v.vibP || 0), 0, v.roll + (v.vibR || 0), 'YXZ');
     for (const k in this.wheels) {
       const w = this.wheels[k];
       if (w.userData.y0 == null) w.userData.y0 = w.position.y;

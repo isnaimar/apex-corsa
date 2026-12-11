@@ -440,7 +440,26 @@ export async function vegMaterial(file) {
   const g = cv.getContext('2d'); g.drawImage(a, 0, 0); g.drawImage(b, a.width, 0);
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   const m = new THREE.MeshLambertMaterial({ map: t, alphaTest: 0.45, side: THREE.FrontSide });
-  m.color.setRGB(1.5, 1.55, 1.35);
+  // the baked impostor atlases are very dark (linear albedo: grass 0.027, jacaranda 0.032, bush 0.014, pine 0.007 = pure
+  // black); real foliage reflects roughly 0.06-0.12, so each species gets its own gain
+  const GAIN = { pine_tree_01: [9, 10, 8], fir_tree_01: [1.7, 1.75, 1.5], grass_medium_01: [3.5, 3.7, 3.2], island_tree_01: [1.7, 1.75, 1.5],
+    jacaranda_tree: [3, 3.1, 2.8], tree_small_02: [1.7, 1.75, 1.5], wild_rooibos_bush: [6, 6, 5.5] };
+  const gn = GAIN[file.replace(/_v\d+$/, '')] || [1.5, 1.55, 1.35];
+  m.color.setRGB(gn[0], gn[1], gn[2]);
+  // crossed quads carry a fixed "up" normal; with DoubleSide three.js flips it on back faces, so half of every
+  // crown was lit from below (near black silhouettes). Keep the normal as authored on both sides.
+  // Transparent texels of the atlas are black, so mip-mapping (every distant crown, every tuft of grass) blends black
+  // into the colour and the foliage turns into dark specks. Dividing by alpha un-premultiplies the filtered texel.
+  m.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n\tnormal = normalize( vNormal );')
+      .replace('#include <map_fragment>', `#ifdef USE_MAP
+\tvec4 sampledDiffuseColor = texture2D( map, vMapUv );
+\tsampledDiffuseColor.rgb = min( sampledDiffuseColor.rgb / max( sampledDiffuseColor.a, 0.3 ), vec3( 1.0 ) );
+\tdiffuseColor *= sampledDiffuseColor;
+#endif`);
+  };
+  m.customProgramCacheKey = () => 'veg-upnormal-unpremul';
   const dm = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: t, alphaTest: 0.45, side: THREE.FrontSide });
   m.userData.keep = dm.userData.keep = t.userData.keep = true;
   const r = { m, dm }; vegMatCache.set(file, r); return r;
