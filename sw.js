@@ -2,7 +2,7 @@
 // The page shell (html, code, three.js) is stored on install; every asset is stored the first time it is fetched,
 // and the settings button "СКАЧАТЬ ВСЁ" stores the rest (list: files.json, written by tools/site.ps1).
 // VERSION is replaced by tools/site.ps1 on every publish: a new version drops the old cache.
-const VERSION = '20261211204541';
+const VERSION = '20261211214346';
 const CACHE = 'apex-' + VERSION;
 const SHELL = ['./', './index.html', './files.json'];
 
